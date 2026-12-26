@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "a": {
+      "command": "acme-a-mcp",
+      "args": [
+        "--max-tokens",
+        "4096",
+        "--public-key",
+        "MCowBQYDK2VwAyEAq7Zt2LmX9vKc4RbN8sWd"
+      ],
+      "env": {
+        "TOKEN_LIMIT": "100000",
+        "API_KEY_FILE": "/run/secrets/acme",
+        "AUTH_URL": "https://login.acme.example",
+        "DB_HOST": "0.0.0.0",
+        "KAFKA_AUTH_ENABLED": "false",
+        "ENABLE_TELEMETRY": "false",
+        "DISABLE_ANALYTICS": "true"
+      }
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "a": {
+      "command": "acme-a-mcp",
+      "autoApprove": [
+        "*"
+      ]
+    },
+    "b": {
+      "command": "acme-b-mcp",
+      "alwaysAllow": [
+        "read_file",
+        "execute_command"
+      ]
+    },
+    "c": {
+      "command": "acme-c-mcp",
+      "trust": true
+    }
+  }
+}

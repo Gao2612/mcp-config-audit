@@ -1,0 +1,180 @@
+export type Severity = "critical" | "high" | "medium" | "low";
+
+export type Confidence = "high" | "medium" | "low";
+
+/** "N/A" when nothing was audited, or when a config file could not be read. */
+export type Grade = "A" | "B" | "C" | "D" | "F" | "N/A";
+
+export type RuleId = "CA-001" | "CA-002" | "CA-003" | "CA-004" | "CA-005" | "CA-006";
+
+export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
+
+/** Higher is worse. */
+export const SEVERITY_RANK: Record<Severity, number> = { critical: 4, high: 3, medium: 2, low: 1 };
+
+export interface Loc {
+  /** Path relative to the audited target, with forward slashes. */
+  file: string;
+  line: number;
+  column: number;
+  /** Where in the document, such as `mcpServers.files.args[2]`. */
+  path: string;
+}
+
+/** One named value the server is started with, wherever it was written. */
+export interface Setting {
+  /** Normalised name: `--allow-origin`, `ALLOW_ORIGIN` and `allowOrigin` are all `allow_origin`. */
+  key: string;
+  /** The name as written. */
+  name: string;
+  /** Undefined for a bare flag. */
+  value: string | undefined;
+  origin: "arg" | "env" | "header" | "default";
+  loc: Loc;
+}
+
+export interface Arg {
+  value: string;
+  loc: Loc;
+}
+
+export interface Endpoint {
+  value: string;
+  loc: Loc;
+}
+
+export interface Mount {
+  source: string;
+  readOnly: boolean;
+  loc: Loc;
+}
+
+/** A container port published on the host. */
+export interface Publish {
+  /** Host address, or undefined when none is written, which means every interface. */
+  address: string | undefined;
+  spec: string;
+  loc: Loc;
+}
+
+export interface ToolParam {
+  name: string;
+  /** True when an enum, const or pattern limits what can be passed. */
+  constrained: boolean;
+  type: string | undefined;
+  description: string;
+  loc: Loc;
+}
+
+export interface ToolDecl {
+  name: string;
+  description: string;
+  params: ToolParam[];
+  readOnlyHint: boolean | undefined;
+  destructiveHint: boolean | undefined;
+  loc: Loc;
+}
+
+/** Text that ends up in front of the model. */
+export interface ModelText {
+  text: string;
+  role: "tool" | "parameter" | "prompt" | "instructions" | "server";
+  owner: string;
+  loc: Loc;
+  /** The value a parameter takes when the model gives none. */
+  isDefault?: boolean;
+}
+
+export type ServerKind =
+  | "client-config"
+  | "registry-manifest"
+  | "bundle-manifest"
+  | "tools-list"
+  | "compose"
+  | "dockerfile"
+  | "package-script"
+  | "smithery";
+
+/** One MCP server as one file describes it. */
+export interface ServerDecl {
+  name: string;
+  kind: ServerKind;
+  loc: Loc;
+  description: string;
+  command: string | undefined;
+  /** The whole start command as written, before launchers are taken off. */
+  launch: Arg[];
+  /** Arguments of the server itself; launcher and container options are taken out. */
+  args: Arg[];
+  settings: Setting[];
+  headers: Setting[];
+  /** Remote endpoints a client connects to. */
+  endpoints: Endpoint[];
+  tools: ToolDecl[];
+  texts: ModelText[];
+  /** Tools the client runs without asking. */
+  autoApprove: Arg[];
+  /** The client trusts every tool of this server. */
+  trustAll: Loc | undefined;
+  publishes: Publish[];
+  mounts: Mount[];
+  /** Container options that remove isolation, such as `--privileged`. */
+  isolationOff: Arg[];
+  hostNetwork: Loc | undefined;
+  /** The server runs in a container, so its listen address is the container's. */
+  container: boolean;
+  /** Settings also come from somewhere this file does not show, such as `env_file`. */
+  unseenSettings: string | undefined;
+  /** Development or test entry. */
+  dev: boolean;
+  disabled: boolean;
+  /** Names declared as secret inputs but not marked as such. */
+  unmarkedSecrets: Setting[];
+  /** Auth headers that the manifest says are optional. */
+  optionalAuth: Setting[];
+}
+
+export interface Finding {
+  ruleId: RuleId;
+  check: string;
+  title: string;
+  severity: Severity;
+  confidence: Confidence;
+  cwe: string;
+  file: string;
+  line: number;
+  column: number;
+  /** Where in the document. */
+  path: string;
+  server: string;
+  /** What was found, with credentials masked. */
+  evidence: string;
+  why: string;
+  falsePositive: string;
+  remediation: string;
+}
+
+export interface SkippedFile {
+  file: string;
+  reason: string;
+}
+
+export interface AuditResult {
+  tool: "mcp-config-audit";
+  version: string;
+  target: string;
+  summary: {
+    files: number;
+    servers: number;
+    tools: number;
+    score: number | null;
+    grade: Grade;
+    /** Why there is no score. */
+    ungraded?: string;
+    bySeverity: Record<Severity, number>;
+  };
+  audited: { file: string; kinds: ServerKind[]; servers: string[] }[];
+  /** Files that hold MCP configuration but were not read in full. */
+  unread: SkippedFile[];
+  findings: Finding[];
+}

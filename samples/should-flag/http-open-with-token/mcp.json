@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "notes": {
+      "command": "uvx",
+      "args": [
+        "acme-notes-mcp==1.2.0",
+        "--transport",
+        "sse",
+        "--host",
+        "::"
+      ],
+      "env": {
+        "MCP_AUTH_TOKEN": "${MCP_AUTH_TOKEN}"
+      }
+    }
+  }
+}

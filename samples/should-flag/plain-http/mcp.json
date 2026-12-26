@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "a": {
+      "url": "http://mcp.acme.example/sse"
+    },
+    "b": {
+      "type": "http",
+      "url": "http://mcp.acme.example/mcp",
+      "headers": {
+        "Authorization": "Bearer ${ACME_TOKEN}"
+      }
+    }
+  }
+}

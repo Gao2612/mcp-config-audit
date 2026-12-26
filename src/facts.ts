@@ -1,0 +1,129 @@
+import { isSecretName } from "./secrets.js";
+import { addressScope, asBool, listenSettings, networkTransport, stdioTransport, toggle, type AddressScope } from "./settings.js";
+import type { Loc, ServerDecl, Setting, ToolDecl } from "./types.js";
+
+/** Words that may stand next to `auth` when a setting is about this server's own check. */
+const AUTH_CONTEXT = /^(?:mcp|fastmcp|server|http|sse|api|proxy|gateway|inspector|transport|bearer|token|key|client|streamable|local|request|requests|session)$/;
+const AUTH_WORD = /(?:^|_)(?:auth|authentication|authorization|authn)(?=_|$)/;
+
+export function authSwitch(s: Setting): "on" | "off" | undefined {
+  const t = toggle(s, AUTH_WORD, AUTH_CONTEXT);
+  if (t) return t;
+  if (AUTH_WORD.test(s.key) && /^(?:(?:mcp|fastmcp|server|http|sse|api|proxy|gateway|transport)_)*(?:auth|authentication)(?:_(?:type|mode|method|provider|strategy|scheme))?$/.test(s.key) && s.value !== undefined) {
+    if (/^(?:none|disabled?|off|anonymous|no[-_]?auth|noauth|public)$/i.test(s.value.trim())) return "off";
+    if (/^(?:oauth2?|bearer|token|jwt|basic|oidc|api[-_]?key|github|google|azure|auth0|workos|clerk)\b/i.test(s.value.trim())) return "on";
+  }
+  if (/^(?:(?:mcp|server|http|api|proxy|gateway|dangerously)_)*allow_(?:anonymous|unauthenticated|no_auth|noauth)(?:_(?:access|requests?|users?|http))?$/.test(s.key)) {
+    const b = asBool(s);
+    return b === undefined ? undefined : b ? "off" : "on";
+  }
+  return undefined;
+}
+
+/** A credential callers have to present, as opposed to one the server uses elsewhere. */
+const INBOUND = /^(?:(?:mcp|fastmcp|server|http|sse|proxy|gateway|access|admin|inbound|client|app|my|the)_)*(?:auth_token|auth_key|auth_secret|bearer_token|bearer|token|api_?key|api_?keys|api_?token|password|secret|shared_secret|auth_password|basic_auth|access_token|access_key|secret_key|jwt_secret|jwt_signing_key|auth_tokens?)$/;
+const INBOUND_ANY = /(?:^|_)mcp_(?:\w+_)?(?:token|api_?key|secret|password)$|(?:^|_)(?:oauth|oidc|jwks|jwt|introspection|auth0|authkit|workos|keycloak|clerk|cognito)(?:_|$)|(?:^|_)(?:session|cookie)_secret$|(?:^|_)(?:auth|issuer)_(?:url|issuer|server|domain|audience|provider)s?$|^(?:issuer|allowed_(?:users|emails|tokens|api_keys))$/;
+
+export function inboundAuth(s: ServerDecl): Setting | undefined {
+  return s.settings.find((x) => {
+    if (authSwitch(x) === "off") return false;
+    if (authSwitch(x) === "on") return true;
+    if (x.value !== undefined && /^(?:false|none|off|disabled|0)?$/i.test(x.value.trim())) return false;
+    return INBOUND.test(x.key) || INBOUND_ANY.test(x.key);
+  });
+}
+
+/** Credentials the server uses towards other services. Whoever can call its tools borrows them. */
+export function outboundCredentials(s: ServerDecl): string[] {
+  return [...new Set(s.settings.filter((x) => x.origin === "env" && isSecretName(x.name) && !INBOUND.test(x.key) && !INBOUND_ANY.test(x.key)).map((x) => x.name))];
+}
+
+export interface Exposure {
+  /** `any`: other machines can reach it. `container`: only if the port is published. */
+  scope: "any" | "loopback" | "container" | "unknown" | "none";
+  /** What says so. */
+  source: { loc: Loc; text: string } | undefined;
+}
+
+export function listens(s: ServerDecl): { setting: Setting; scope: AddressScope }[] {
+  return stdioTransport(s.settings) ? [] : listenSettings(s.settings);
+}
+
+export function openPublishes(s: ServerDecl): ServerDecl["publishes"] {
+  return s.publishes.filter((p) => p.address === undefined || addressScope(p.address) === "any");
+}
+
+/** Who can open a connection to the server. */
+export function exposure(s: ServerDecl): Exposure {
+  const found = listens(s);
+  const any = found.find((l) => l.scope === "any");
+  const open = openPublishes(s);
+  if (s.container && !s.hostNetwork) {
+    if (open.length > 0) return { scope: "any", source: { loc: open[0].loc, text: `port ${open[0].spec}` } };
+    // One address picked on purpose, such as a VPN's.
+    const picked = s.publishes.find((p) => p.address !== undefined && addressScope(p.address) === "other");
+    if (picked) return { scope: "unknown", source: { loc: picked.loc, text: `port ${picked.spec}` } };
+    if (s.publishes.length > 0) return { scope: "loopback", source: { loc: s.publishes[0].loc, text: `port ${s.publishes[0].spec}` } };
+    return any ? { scope: "container", source: { loc: any.setting.loc, text: describe(any.setting) } } : { scope: "none", source: undefined };
+  }
+  if (any) return { scope: "any", source: { loc: any.setting.loc, text: describe(any.setting) } };
+  const loop = found.find((l) => l.scope === "loopback");
+  if (loop) return { scope: "loopback", source: { loc: loop.setting.loc, text: describe(loop.setting) } };
+  const transport = networkTransport(s.settings);
+  if (transport) return { scope: "unknown", source: { loc: transport.loc, text: describe(transport) } };
+  return { scope: "none", source: undefined };
+}
+
+export function describe(s: Setting): string {
+  if (s.value === undefined) return s.name;
+  return s.name.startsWith("-") ? `${s.name} ${s.value}` : `${s.name}=${s.value}`;
+}
+
+const COMMAND_PARAM = /^(?:command|cmd|commands|command_?line|shell_?command|bash_?command|shell|script|bash)$/i;
+const CODE_PARAM = /^(?:code|python_?code|js_?code|javascript|source_?code|snippet|python)$/i;
+const RUN_WORDS = /\b(?:execut(?:e|es|ing)|runs?|running|spawns?|evaluat(?:e|es|ing)|evals?)\b/i;
+const SHELL_NAME = /^(?:run|exec|execute|start|invoke|spawn)_?(?:a_)?(?:shell|shell_command|command|commands|cmd|bash|bash_command|terminal|terminal_command|powershell|script|process|system_command|command_line)$|^(?:shell|bash|terminal|powershell|cmd|shell_exec|shell_execute|exec|system|command)$/;
+const CODE_NAME = /^(?:run|exec|execute|eval|evaluate)_?(?:python|javascript|js|node|typescript|ruby|r|php|arbitrary)?_?(?:code|script|snippet|python|js|javascript)$|^python_?(?:repl|exec)$/;
+
+export function toolWords(name: string): string[] {
+  return name
+    .replace(/([a-z\d])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[^a-z\d]+/)
+    .filter(Boolean);
+}
+
+/** Whether a tool runs text it is given as a command or as code. */
+export function runsFreeText(t: ToolDecl): { param: string | undefined; loc: Loc } | undefined {
+  const name = toolWords(t.name).join("_");
+  const named = SHELL_NAME.test(name) || CODE_NAME.test(name);
+  const text = `${toolWords(t.name).join(" ")} ${t.description}`;
+  for (const p of t.params) {
+    if (p.constrained || (p.type !== undefined && p.type !== "string" && p.type !== "array")) continue;
+    // "Script" can also mean a list of steps in the tool's own format.
+    if (/^script$/i.test(p.name) && !named && !/\b(?:shell|bash|python|javascript|node|applescript|powershell|commands?|sql)\b/i.test(`${text} ${p.description}`)) continue;
+    if (COMMAND_PARAM.test(p.name) && (named || (RUN_WORDS.test(text) && /\b(?:shell|bash|terminal|commands?|powershell|scripts?|cmd|process|programs?|cli)\b/i.test(text)))) return { param: p.name, loc: p.loc };
+    if (CODE_PARAM.test(p.name) && RUN_WORDS.test(text) && /\b(?:python|javascript|typescript|js|node|code|scripts?|snippets?)\b/i.test(text)) return { param: p.name, loc: p.loc };
+  }
+  // Bundle manifests list tools without their input.
+  if (named && t.params.length === 0) return { param: undefined, loc: t.loc };
+  return undefined;
+}
+
+const CHANGE_VERB = /^(?:delete|remove|drop|destroy|purge|wipe|erase|truncate|write|overwrite|create|update|insert|edit|modify|patch|rename|move|upload|publish|deploy|send|post|merge|push|commit|install|uninstall|kill|terminate|revoke|grant|transfer|pay|refund|cancel|execute|exec|set|add|append|replace|restart|stop|disable|reset)$/;
+/** Verbs that say the tool only prepares or shows something. */
+const HARMLESS_VERB = /^(?:open|preview|estimate|validate|test|plan|explain|compare|analy[sz]e|suggest|generate|build|render|simulate|draft|can|is|has|diff|summari[sz]e)$/;
+export const DELETE_VERB = /^(?:delete|remove|drop|destroy|purge|wipe|erase|truncate|uninstall|kill|terminate|revoke)$/;
+export const LOOKUP_VERB = /^(?:get|list|search|read|fetch|lookup|find|query|show|describe|view|check|count|browse|retrieve|calculate|convert|translate)$/;
+
+/** The verb a tool name starts with, past a product prefix such as `jira_`. */
+export function leadingVerb(t: ToolDecl): string | undefined {
+  const words = toolWords(t.name);
+  const at = words.slice(0, 3).findIndex((w) => CHANGE_VERB.test(w) || LOOKUP_VERB.test(w) || HARMLESS_VERB.test(w) || RUN_WORDS.test(w));
+  return at >= 0 ? words[at] : undefined;
+}
+
+export function changesData(t: ToolDecl): boolean {
+  const verb = leadingVerb(t);
+  return verb !== undefined && CHANGE_VERB.test(verb);
+}

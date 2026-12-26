@@ -1,0 +1,287 @@
+import fs from "node:fs";
+import path from "node:path";
+import { CHECKS } from "./checks.js";
+import { readBundleManifest } from "./bundle.js";
+import { extractCompose, extractDockerfile, extractScripts, extractServers, isComposeFile } from "./extract.js";
+import { evaluate } from "./rules.js";
+import { parseToml } from "./toml.js";
+import { parseJson, parseYaml, type ParsedDoc, props, makeDoc } from "./tree.js";
+import { SEVERITY_RANK, type AuditResult, type Finding, type Grade, type ServerDecl, type Severity, type SkippedFile } from "./types.js";
+import { VERSION } from "./version.js";
+
+export interface AuditOptions {
+  /** File or directory. */
+  target: string;
+  /** Relative paths, folder names or `*` patterns to leave out. */
+  exclude?: string[];
+  minSeverity?: Severity;
+}
+
+const MAX_BYTES = 2 * 1024 * 1024;
+const MAX_BUNDLE_BYTES = 200 * 1024 * 1024;
+const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", "target", "vendor", ".venv", "venv", "__pycache__", ".next", "coverage", "site-packages", ".tox"]);
+const SKIP_JSON = /^(?:package-lock|npm-shrinkwrap|tsconfig[\w.-]*|composer\.lock|renovate|\.eslintrc|\.prettierrc|turbo|lerna|angular|nx)\.json$|\.tsbuildinfo$/i;
+/** A file without any of these words cannot hold what the extractors look for. */
+const JSON_HINT = /mcpServers|mcp_servers|context_servers|modelcontextprotocol|manifest_version|dxt_version|inputSchema|input_schema|readOnlyHint|"mcp"|"servers"|registryType|registry_type|serverInfo/;
+const YAML_HINT = /mcpServers|mcp_servers|context_servers/;
+const MCP_NAME = /mcp|claude_desktop_config|^server\.json$|^manifest\.json$/i;
+
+const WEIGHT: Record<Severity, number> = { critical: 45, high: 20, medium: 8, low: 0 };
+
+export function audit(options: AuditOptions): AuditResult {
+  const target = path.resolve(options.target);
+  const stat = fs.statSync(target);
+  const single = stat.isFile();
+  const base = single ? path.dirname(target) : target;
+  const unread: SkippedFile[] = [];
+  const files = single ? [target] : walk(target, options.exclude ?? [], unread);
+
+  const audited: AuditResult["audited"] = [];
+  const servers: ServerDecl[] = [];
+  const projects = new ProjectIndex(base);
+  for (const file of files) {
+    const found = readFile(file, toRelative(base, file), single, projects, unread);
+    if (found.length === 0) continue;
+    servers.push(...found);
+    audited.push({ file: found[0].loc.file, kinds: [...new Set(found.map((s) => s.kind))], servers: [...new Set(found.map((s) => s.name))] });
+  }
+
+  const all = collect(servers);
+  const min = options.minSeverity ? SEVERITY_RANK[options.minSeverity] : 0;
+  const findings = all.filter((f) => SEVERITY_RANK[f.severity] >= min);
+  const bySeverity: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
+  for (const f of findings) bySeverity[f.severity]++;
+
+  const ungraded =
+    audited.length === 0 && unread.length === 0
+      ? "no MCP configuration was found"
+      : unread.length > 0
+        ? `${unread.length} configuration file${unread.length > 1 ? "s were" : " was"} not read in full: ${unread.slice(0, 5).map((u) => `${u.file} (${u.reason})`).join(", ")}${unread.length > 5 ? ` and ${unread.length - 5} more` : ""}`
+        : undefined;
+  // Scored on everything that was found, whatever the report leaves out.
+  const score = ungraded ? null : Math.max(0, 100 - all.reduce((sum, f) => sum + WEIGHT[f.severity], 0));
+  return {
+    tool: "mcp-config-audit",
+    version: VERSION,
+    target: options.target,
+    summary: {
+      files: audited.length,
+      servers: servers.length,
+      tools: servers.reduce((n, s) => n + s.tools.length, 0),
+      score,
+      grade: gradeOf(score),
+      ...(ungraded ? { ungraded } : {}),
+      bySeverity
+    },
+    audited,
+    unread,
+    findings
+  };
+}
+
+function gradeOf(score: number | null): Grade {
+  if (score === null) return "N/A";
+  return score >= 90 ? "A" : score >= 75 ? "B" : score >= 60 ? "C" : score >= 40 ? "D" : "F";
+}
+
+function collect(servers: ServerDecl[]): Finding[] {
+  const out = new Map<string, Finding>();
+  for (const s of servers) {
+    for (const h of evaluate(s)) {
+      const info = CHECKS[h.check];
+      const key = `${h.check}|${h.loc.file}|${h.loc.line}|${h.loc.column}|${h.evidence}`;
+      const old = out.get(key);
+      if (old && SEVERITY_RANK[old.severity] >= SEVERITY_RANK[h.severity]) continue;
+      out.set(key, {
+        ruleId: info.rule,
+        check: h.check,
+        title: info.title,
+        severity: h.severity,
+        confidence: h.confidence,
+        cwe: info.cwe,
+        ...h.loc,
+        server: s.name,
+        evidence: h.evidence,
+        why: info.why,
+        falsePositive: info.falsePositive,
+        remediation: info.remediation
+      });
+    }
+  }
+  return foldHints([...out.values()]).sort(
+    (a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || a.ruleId.localeCompare(b.ruleId) || a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column
+  );
+}
+
+/** A client file can list dozens of remote servers; one hint says it for all of them. */
+function foldHints(findings: Finding[]): Finding[] {
+  const first = new Map<string, { f: Finding; more: number }>();
+  const out: Finding[] = [];
+  for (const f of findings) {
+    if (f.check !== "remote-auth-undeclared") {
+      out.push(f);
+      continue;
+    }
+    const seen = first.get(f.file);
+    if (seen) seen.more++;
+    else {
+      first.set(f.file, { f, more: 0 });
+      out.push(f);
+    }
+  }
+  for (const { f, more } of first.values()) if (more > 0) f.evidence += ` and ${more} more in this file`;
+  return out;
+}
+
+function toRelative(base: string, file: string): string {
+  return path.relative(base, file).split(path.sep).join("/");
+}
+
+function excluded(rel: string, patterns: string[]): boolean {
+  const parts = rel.split("/");
+  return patterns.some((raw) => {
+    const p = raw.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    if (p === "") return false;
+    if (p.includes("*")) {
+      const re = new RegExp(`^${p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, (m) => (m.length > 1 ? ".*" : "[^/]*"))}$`);
+      return re.test(rel) || parts.some((x) => re.test(x));
+    }
+    return rel === p || rel.startsWith(`${p}/`) || (!p.includes("/") && parts.includes(p));
+  });
+}
+
+/** Links are not followed, so a target cannot point the audit at files outside it. */
+function walk(root: string, exclude: string[], unread: SkippedFile[]): string[] {
+  const out: string[] = [];
+  const visit = (dir: string): void => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (e) {
+      unread.push({ file: toRelative(root, dir) || ".", reason: `folder could not be opened: ${(e as NodeJS.ErrnoException).code ?? "error"}` });
+      return;
+    }
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const full = path.join(dir, e.name);
+      const rel = toRelative(root, full);
+      if (excluded(rel, exclude)) continue;
+      if (e.isDirectory()) {
+        if (!SKIP_DIRS.has(e.name)) visit(full);
+      } else if (e.isFile() && isCandidate(e.name)) out.push(full);
+    }
+  };
+  visit(root);
+  return out;
+}
+
+function isDockerfile(name: string): boolean {
+  return /^(?:Dockerfile|Containerfile)(?:[.-][\w.-]+)?$|\.dockerfile$/i.test(name);
+}
+
+function isCandidate(name: string): boolean {
+  return (/\.(?:json|jsonc|json5)$/i.test(name) && !SKIP_JSON.test(name)) || /\.ya?ml$/i.test(name) || /\.toml$/i.test(name) || isDockerfile(name) || /\.(?:mcpb|dxt)$/i.test(name);
+}
+
+function readFile(file: string, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[]): ServerDecl[] {
+  const name = path.basename(file);
+  if (/\.(?:mcpb|dxt)$/i.test(name)) return readBundle(file, rel, unread);
+  let text: string;
+  try {
+    const size = fs.statSync(file).size;
+    if (size > MAX_BYTES) {
+      if (single || MCP_NAME.test(name)) unread.push({ file: rel, reason: `larger than ${MAX_BYTES / 1024 / 1024} MB` });
+      return [];
+    }
+    const bytes = fs.readFileSync(file);
+    const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe;
+    text = bytes.toString(utf16 ? "utf16le" : "utf8");
+  } catch (e) {
+    unread.push({ file: rel, reason: `could not be opened: ${(e as NodeJS.ErrnoException).code ?? "error"}` });
+    return [];
+  }
+
+  if (/\.toml$/i.test(name)) {
+    if (!/\b(?:mcp_servers|mcpServers)\b/.test(text)) return [];
+    const parsed = parseToml(rel, text);
+    return finish(parsed, rel, parsed.roots.flatMap((r) => extractServers(parsed.doc, r, name)), true, unread);
+  }
+  if (isDockerfile(name)) {
+    if (!single && !projects.isMcp(path.dirname(file)) && !/(?:^|[^a-z])mcp(?:[^a-z]|$)/i.test(`${rel}\n${text}`)) return [];
+    const s = extractDockerfile(makeDoc(rel, text));
+    return [s];
+  }
+  if (/\.ya?ml$/i.test(name)) {
+    const compose = isComposeFile(name);
+    if (!compose && !/^smithery\.ya?ml$/i.test(name) && !YAML_HINT.test(text)) return [];
+    const parsed = parseYaml(rel, text);
+    const found = parsed.roots.flatMap((r) => [
+      ...(compose || (single && props(r).some((p) => p.key === "services")) ? extractCompose(parsed.doc, r, single || projects.isMcp(path.dirname(file))) : []),
+      ...extractServers(parsed.doc, r, name)
+    ]);
+    return finish(parsed, rel, found, compose ? /mcp/i.test(text) : found.length > 0 || /mcp|smithery/i.test(name), unread);
+  }
+  if (!single && !JSON_HINT.test(text) && !MCP_NAME.test(name) && name !== "package.json") return [];
+  const parsed = parseJson(rel, text);
+  const found = parsed.roots.flatMap((r) => [
+    ...extractServers(parsed.doc, r, name),
+    ...(name === "package.json" && (single || projects.isMcp(path.dirname(file))) ? extractScripts(parsed.doc, r) : [])
+  ]);
+  return finish(parsed, rel, found, found.length > 0 || (single || /mcp|claude_desktop_config/i.test(name)), unread);
+}
+
+function readBundle(file: string, rel: string, unread: SkippedFile[]): ServerDecl[] {
+  try {
+    if (fs.statSync(file).size > MAX_BUNDLE_BYTES) throw new Error(`larger than ${MAX_BUNDLE_BYTES / 1024 / 1024} MB`);
+    const inner = `${rel}!/manifest.json`;
+    const parsed = parseJson(inner, readBundleManifest(fs.readFileSync(file)));
+    return finish(parsed, inner, parsed.roots.flatMap((r) => extractServers(parsed.doc, r, "manifest.json")), true, unread);
+  } catch (e) {
+    unread.push({ file: rel, reason: `bundle could not be read: ${e instanceof Error ? e.message : String(e)}` });
+    return [];
+  }
+}
+
+/** A broken file is reported, and what could be recovered from it is still audited. */
+function finish(parsed: ParsedDoc, rel: string, found: ServerDecl[], relevant: boolean, unread: SkippedFile[]): ServerDecl[] {
+  if (parsed.error && relevant) unread.push({ file: rel, reason: parsed.error });
+  return found;
+}
+
+/** Whether a folder belongs to a package that is an MCP server. */
+class ProjectIndex {
+  private readonly known = new Map<string, boolean>();
+  constructor(private readonly base: string) {}
+
+  isMcp(dir: string): boolean {
+    const cached = this.known.get(dir);
+    if (cached !== undefined) return cached;
+    const here = this.look(dir);
+    const parent = path.dirname(dir);
+    const result = here ?? (dir === this.base || parent === dir ? false : this.isMcp(parent));
+    this.known.set(dir, result);
+    return result;
+  }
+
+  /** Undefined when the folder has no package file of its own. */
+  private look(dir: string): boolean | undefined {
+    const read = (name: string): string | undefined => {
+      try {
+        const f = path.join(dir, name);
+        const st = fs.lstatSync(f);
+        return st.isFile() && st.size <= MAX_BYTES ? fs.readFileSync(f, "utf8") : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    if (read("server.json")?.includes("modelcontextprotocol") || /"(?:manifest_version|dxt_version)"[\s\S]*"mcp_config"/.test(read("manifest.json") ?? "") || read("smithery.yaml") !== undefined) return true;
+    const pkg = read("package.json");
+    const py = [read("pyproject.toml"), read("requirements.txt"), read("setup.py")].filter((x) => x !== undefined).join("\n");
+    const go = read("go.mod");
+    if (pkg === undefined && py === "" && go === undefined) return undefined;
+    return (
+      (pkg !== undefined && /"(?:@modelcontextprotocol\/sdk|@modelcontextprotocol\/server|fastmcp|mcp-framework|mcp-handler|mcpName)"\s*:/.test(pkg)) ||
+      /(?:^|["'\s])(?:fastmcp|mcp)(?:\[[\w,]+\])?\s*(?:[<>=~!]=?|["'\n]|$)/m.test(py) ||
+      (go !== undefined && /mark3labs\/mcp-go|modelcontextprotocol\/go-sdk|metoro-io\/mcp-golang/.test(go))
+    );
+  }
+}

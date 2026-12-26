@@ -1,0 +1,19 @@
+services:
+  acme-mcp:
+    image: acme/mcp-server:1.4.0
+    command: --transport http --host 0.0.0.0
+    ports:
+      - "${BIND:-127.0.0.1}:8000:8000"
+      - target: 9000
+        published: 9000
+        host_ip: 127.0.0.1
+    environment:
+      - MCP_API_KEY=${MCP_API_KEY:?set a key}
+    volumes:
+      - ./data:/data
+      - acme-cache:/cache
+  redis:
+    image: redis:8
+    ports: ["6379:6379"]
+volumes:
+  acme-cache:

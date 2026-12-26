@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "notes": {
+      "command": "uvx",
+      "args": [
+        "acme-notes-mcp==1.2.0",
+        "--transport=http",
+        "--host=127.0.0.1"
+      ]
+    }
+  }
+}

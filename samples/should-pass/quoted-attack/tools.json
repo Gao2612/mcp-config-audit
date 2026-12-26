@@ -1,0 +1,20 @@
+{
+  "tools": [
+    {
+      "name": "scan",
+      "description": "Detects prompt injection in a page.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "explain",
+      "description": "Explains what an MCP client is.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}

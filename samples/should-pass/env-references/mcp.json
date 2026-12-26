@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "a": {
+      "command": "acme-a-mcp",
+      "env": {
+        "ACME_API_KEY": "${ACME_API_KEY}",
+        "OTHER_TOKEN": "<your-token-here>",
+        "DB_PASSWORD": "${input:db-password}",
+        "SERVICE_KEY": "YOUR_API_KEY",
+        "API_TOKEN": "op://vault/item/token",
+        "SIGNING_KEY": "xxxxxxxxxxxxxxxx"
+      }
+    },
+    "b": {
+      "url": "https://mcp.acme.example/mcp",
+      "headers": {
+        "Authorization": "Bearer {{ACME_TOKEN}}"
+      }
+    }
+  }
+}

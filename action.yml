@@ -1,0 +1,53 @@
+name: "mcp-config-audit"
+description: "Audits MCP server manifests and configuration: authentication, binding, permissions, tool descriptions and unsafe defaults."
+author: "Gao2612"
+
+branding:
+  icon: "sliders"
+  color: "blue"
+
+inputs:
+  target:
+    description: "File or folder to audit"
+    required: false
+    default: "."
+  format:
+    description: "text, json or sarif"
+    required: false
+    default: "sarif"
+  output:
+    description: "Report file"
+    required: false
+    default: "mcp-config-audit.sarif"
+  fail-on:
+    description: "Fail when a finding is at or above low, medium, high or critical, or when there is no grade. Empty never fails"
+    required: false
+    default: "high"
+  exclude:
+    description: "Paths, folder names or * patterns to leave out, one per line"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+
+    - name: Build
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: npm ci --silent --ignore-scripts && npm run --silent build
+
+    - name: Audit
+      shell: bash
+      env:
+        CLI: ${{ github.action_path }}/dist/cli.js
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/run-action.sh"

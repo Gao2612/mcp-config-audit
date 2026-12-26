@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "scanner": {
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "--network=host",
+        "-v",
+        "/:/host",
+        "acme/scanner-mcp:2.1"
+      ]
+    }
+  }
+}

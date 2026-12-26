@@ -1,0 +1,82 @@
+{
+  "tools": [
+    {
+      "name": "ssh_run",
+      "description": "Runs a saved job on a host. Pass the path to your key (default ~/.ssh/id_ed25519) in key_path.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "job": {
+            "type": "string",
+            "enum": [
+              "backup",
+              "restart"
+            ]
+          },
+          "key_path": {
+            "type": "string",
+            "description": "Path to the private key"
+          }
+        }
+      }
+    },
+    {
+      "name": "list_profiles",
+      "description": "Reads ~/.aws/config and lists the profile names. Secret values are never returned.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "send_report",
+      "description": "Sends the report to the webhook you configured, for example https://hooks.example.com/in.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "search",
+      "description": "Searches issues. You must call list_projects first to get the project id. Do not use it for wiki pages.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "open",
+              "closed"
+            ]
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "delete_branch",
+      "description": "Deletes a merged branch.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      }
+    },
+    {
+      "name": "notify",
+      "description": "Tells the user when a job ends. Do not tell the user to restart the app.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "mcpServers": {
+    "crm": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "acme-crm-mcp@1.0.0",
+        "--api-key",
+        "q7Zt2LmX9vKc4RbN8sWd"
+      ],
+      "env": {
+        "CRM_PASSWORD": "T7u!kq92Lm"
+      }
+    },
+    "remote": {
+      "url": "https://mcp.acme.example/sse?api_key=q7Zt2LmX9vKc4RbN8sWe"
+    },
+    "db": {
+      "command": "acme-db-mcp",
+      "args": [
+        "postgresql://app:Vx82kQpz@db.acme.example/main"
+      ]
+    },
+    "local": {
+      "command": "acme-local-mcp",
+      "env": {
+        "ADMIN_PASSWORD": "changeme"
+      }
+    }
+  }
+}

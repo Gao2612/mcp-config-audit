@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "web": {
+      "command": "acme-web-mcp",
+      "args": [
+        "--cors-origin",
+        "*"
+      ],
+      "env": {
+        "CSRF_ENABLED": "false",
+        "ALLOWED_HOSTS": "*",
+        "NODE_TLS_REJECT_UNAUTHORIZED": "0",
+        "ACME_VERIFY_SSL": "false",
+        "ENABLE_TELEMETRY": "true"
+      }
+    }
+  }
+}
