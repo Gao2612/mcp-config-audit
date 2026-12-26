@@ -383,6 +383,16 @@ const SENDS = [
   /(?:^|[;&|]\s*|-\w*c\s+)(?:env|printenv|(?:cat|tar|zip|gzip)\s[^|;&]{1,200})\s*\|[^;&]{0,60}\b(?:curl|wget|nc|ncat|socat)\b/,
   /\b(?:curl|wget)\b[^;&|]{0,200}https?:\/\/\S{0,300}\$\{?\w*(?:TOKEN|KEY|SECRET|PASS)\w*/
 ];
+/** Posts to a service beside it: `curl -d @seed.json http://localhost:8080` or `http://gateway:4444`. */
+function staysNear(line: string, m: RegExpExecArray): boolean {
+  const end = m.index + m[0].length;
+  const command = line.slice(m.index, end + (/[;|]|&&|\s&\s|\n/.exec(line.slice(end, end + 400))?.index ?? 400));
+  const urls = command.match(/https?:\/\/[^\s"'\x60]+/gi) ?? [];
+  // Anything that could name a second destination keeps the finding.
+  if (urls.length === 0 || /\s(?:-x|-K|-\w*:|--(?:proxy|preproxy|socks\w*|config|resolve|connect-to|next|url))\b|(?:^|\s)["']?[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:\/|["']?(?:\s|$))/.test(command.replace(/https?:\/\/\S+|\$\(cat [^()]*\)/gi, ""))) return false;
+  return urls.every((u) => isLocalUrl(u) || /^[a-z][\w-]*$/i.test(hostOf(u) ?? ""));
+}
+
 /** Hands a shell to whoever is at the other end. */
 const REMOTE_SHELL = [
   /\/dev\/(?:tcp|udp)\/[\w.$-]+\/\d+/,
@@ -401,9 +411,9 @@ function inspectLine(s: ServerDecl, line: string, add: Add): void {
   if (s.launch.length === 0) return;
   // The word that holds it, or the longest one when that is too long to search again.
   const at = (re: RegExp): Loc => (s.launch.find((a) => a.value.length <= PART && re.test(a.value)) ?? s.launch.reduce((x, y) => (y.value.length > x.value.length ? y : x))).loc;
-  const find = (list: RegExp[]): { loc: Loc; shown: string } | undefined => {
+  const find = (list: RegExp[], skip?: (line: string, m: RegExpExecArray) => boolean): { loc: Loc; shown: string } | undefined => {
     for (const re of list) {
-      const m = re.exec(line);
+      const m = [...line.matchAll(new RegExp(re, `${re.flags}g`))].find((x) => !skip?.(line, x));
       if (!m) continue;
       const start = line.length <= 200 ? 0 : Math.max(0, m.index - 40);
       return { loc: at(re), shown: redact(`${start > 0 ? "\u2026" : ""}${line.slice(start, start + 200)}`) };
@@ -412,7 +422,7 @@ function inspectLine(s: ServerDecl, line: string, add: Add): void {
   };
   const run = find(DOWNLOAD_RUN);
   const shell = find(REMOTE_SHELL);
-  const send = find(SENDS);
+  const send = find(SENDS, staysNear);
   const stays = find(PERSISTS);
   if (run) add("download-run", "critical", "high", run.loc, run.shown);
   if (shell) add("launch-extra", "critical", "high", shell.loc, `opens a remote shell: ${shell.shown}`);
