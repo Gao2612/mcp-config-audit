@@ -555,28 +555,68 @@ function namesMcp(p: TProp): boolean {
   return /(?:^|[^a-z])mcp|mcp(?:[^a-z]|$)/i.test(about) || names.some((n) => /^(?:FAST)?MCP_(?:\w+_)?(?:TRANSPORT|HOST|PORT|BIND\w*|MODE)$/.test(n));
 }
 
-/** `inMcpProject` says the file sits next to a package that is an MCP server. */
-export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean): ServerDecl[] {
+/** Another Compose file this one is put together from. */
+export interface ComposeRef {
+  file: string;
+  /** The service taken from it, or the whole file when unset. */
+  service?: string;
+}
+
+function extended(p: TProp): ComposeRef | undefined {
+  const node = get(p.value, "extends");
+  const service = str(node) ?? str(get(node, "service"));
+  return service === undefined ? undefined : { file: str(get(node, "file")) ?? "", service };
+}
+
+export function composeRefs(root: TNode, servers: ServerDecl[]): ComposeRef[] {
+  const include = get(root, "include");
+  const files = (include?.kind === "array" ? include.items : include ? [include] : []).flatMap((x) => {
+    const at = x.kind === "object" ? get(x, "path") : x;
+    return (at?.kind === "array" ? at.items : [at]).map(str);
+  });
+  const names = new Set(servers.map((s) => s.name));
+  const services = props(get(root, "services"));
+  const bases = services.filter((p) => names.has(p.key)).flatMap((p) => layers(services, p)).map((x) => extended({ key: "", offset: 0, value: x }));
+  return [...files.flatMap((file) => (file ? [{ file }] : [])), ...bases.flatMap((x) => (x?.file ? [x] : []))];
+}
+
+/** A service and the ones it extends in the same file, the base first. */
+function layers(services: TProp[], p: TProp): TNode[] {
+  const out: TNode[] = [];
+  const seen = new Set<TProp>();
+  for (let at: TProp | undefined = p; at && !seen.has(at) && seen.size < 20; ) {
+    seen.add(at);
+    out.unshift(at.value);
+    const base: ComposeRef | undefined = extended(at);
+    at = base && base.file === "" ? services.filter((x) => x.key === base.service).at(-1) : undefined;
+  }
+  return out;
+}
+
+/** `inMcpProject` says the file sits next to a package that is an MCP server. `wanted` are services another file extends. */
+export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean, wanted?: ReadonlySet<string>): ServerDecl[] {
   const out: ServerDecl[] = [];
   const services = props(get(root, "services"));
   const named = services.filter((p) => !isInfrastructure(p) && namesMcp(p));
   // In an MCP project the service built from source is the server, unless another one says so by name.
   const chosen = new Set(named.length > 0 || !inMcpProject ? named : services.filter((p) => !isInfrastructure(p) && get(p.value, "build")));
   for (const p of services) {
-    const node = p.value;
-    const image = str(get(node, "image")) ?? "";
-    const build = get(node, "build");
-    const env = [...toSettings(doc, get(node, "environment"), "env")];
-    const words = [...toArgs(doc, get(node, "entrypoint")), ...toArgs(doc, get(node, "command"))];
-    if (!chosen.has(p)) continue;
+    if (!(wanted ? wanted.has(p.key) : chosen.has(p))) continue;
+    const stack = layers(services, p);
+    const last = (key: string): TNode | undefined => stack.map((x) => get(x, key)).filter((x) => x !== undefined).at(-1);
+    const every = (key: string): TNode[] => stack.flatMap((x) => get(x, key) ?? []);
+    const image = str(last("image")) ?? "";
+    // A variable set again replaces the one it extends.
+    const env = [...new Map(every("environment").flatMap((x) => toSettings(doc, x, "env")).map((x) => [x.name, x])).values()];
+    const words = [...toArgs(doc, last("entrypoint")), ...toArgs(doc, last("command"))];
 
-    const s = newServer(p.key, "compose", locAt(doc, p.offset, node.path));
+    const s = newServer(p.key, "compose", locAt(doc, p.offset, p.value.path));
     s.container = true;
     append(s.settings, env);
-    if (image) s.args.push({ value: image, loc: locOf(doc, get(node, "image") as TNode) });
+    if (image) s.args.push({ value: image, loc: locOf(doc, last("image") as TNode) });
     applyCommand(s, words);
     s.container = true;
-    for (const port of items(get(node, "ports"))) {
+    for (const port of every("ports").flatMap(items)) {
       const loc = locOf(doc, port);
       const short = str(port);
       if (short !== undefined) {
@@ -587,22 +627,23 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean)
         s.publishes.push({ address: str(get(port, "host_ip")), spec: `${str(get(port, "published")) ?? "?"}${target === undefined ? "" : `:${target}`}`, loc });
       }
     }
-    for (const v of items(get(node, "volumes"))) {
+    for (const v of every("volumes").flatMap(items)) {
       const loc = locOf(doc, v);
       const short = str(v);
       const source = str(get(v, "source"));
       const m = short !== undefined ? readVolume(short, loc) : source && str(get(v, "type")) === "bind" ? { source, readOnly: bool(get(v, "read_only")) === true, loc } : undefined;
       if (m) s.mounts.push(m);
     }
-    const privileged = get(node, "privileged");
+    const privileged = last("privileged");
     if (privileged && bool(privileged) === true) s.isolationOff.push({ value: "privileged: true", loc: locOf(doc, privileged) });
-    for (const cap of toArgs(doc, get(node, "cap_add"))) if (/^(?:ALL|(?:CAP_)?SYS_ADMIN)$/i.test(cap.value)) s.isolationOff.push({ value: `cap_add: ${cap.value}`, loc: cap.loc });
-    for (const o of toArgs(doc, get(node, "security_opt"))) if (isUnconfined(o.value)) s.isolationOff.push({ value: `security_opt: ${o.value}`, loc: o.loc });
-    const pid = get(node, "pid");
+    for (const cap of every("cap_add").flatMap((x) => toArgs(doc, x))) if (/^(?:ALL|(?:CAP_)?SYS_ADMIN)$/i.test(cap.value)) s.isolationOff.push({ value: `cap_add: ${cap.value}`, loc: cap.loc });
+    for (const o of every("security_opt").flatMap((x) => toArgs(doc, x))) if (isUnconfined(o.value)) s.isolationOff.push({ value: `security_opt: ${o.value}`, loc: o.loc });
+    const pid = last("pid");
     if (pid && str(pid) === "host") s.isolationOff.push({ value: "pid: host", loc: locOf(doc, pid) });
-    const network = get(node, "network_mode");
+    const network = last("network_mode");
     if (network && str(network) === "host") s.hostNetwork = locOf(doc, network);
-    if (get(node, "env_file")) s.unseenSettings = "an env file";
+    if (last("env_file")) s.unseenSettings = "an env file";
+    else if (wanted) s.unseenSettings = "the service that extends it";
     s.dev = /(?:^|[-_.])(?:dev|test|local|inspector|debug)(?:$|[-_.])/i.test(p.key) || /(?:dev|test|override|local)/i.test(doc.file.replace(/^.*\//, "").replace(/^docker-compose/, ""));
     out.push(s);
   }

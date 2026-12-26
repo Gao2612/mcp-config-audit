@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CHECKS } from "./checks.js";
 import { readBundleManifest } from "./bundle.js";
-import { expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, isComposeFile } from "./extract.js";
+import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, isComposeFile } from "./extract.js";
 import { evaluate } from "./rules.js";
 import { parseToml } from "./toml.js";
 import { parseJson, parseYaml, type ParsedDoc, props, makeDoc } from "./tree.js";
@@ -19,13 +19,23 @@ export interface AuditOptions {
 }
 
 const MAX_BYTES = 2 * 1024 * 1024;
+const MAX_PEEK_BYTES = 64 * 1024 * 1024;
 const MAX_BUNDLE_BYTES = 200 * 1024 * 1024;
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", "target", "vendor", ".venv", "venv", "__pycache__", ".next", "coverage", "site-packages", ".tox"]);
 const SKIP_JSON = /^(?:package-lock|npm-shrinkwrap|tsconfig[\w.-]*|composer\.lock|renovate|\.eslintrc|\.prettierrc|turbo|lerna|angular|nx)\.json$|\.tsbuildinfo$/i;
 /** A file without any of these words cannot hold what the extractors look for. */
 const JSON_HINT = /mcpServers|mcp_servers|context_servers|modelcontextprotocol|manifest_version|dxt_version|inputSchema|input_schema|readOnlyHint|"mcp"|"servers"|registryType|registry_type|serverInfo|protocolVersion|chat\.tools\.|enableAllProjectMcpServers|bypassPermissions|mcp__/;
 const YAML_HINT = /mcpServers|mcp_servers|context_servers|^extensions:\s*$/m;
+/** Words that settle it, for files too large to read in full. */
+const STRONG_HINT = /mcpServers|mcp_servers|context_servers|modelcontextprotocol|"mcp_config"|enableAllProjectMcpServers/;
 const MCP_NAME = /mcp|claude_desktop_config|^server\.json$|^manifest\.json$/i;
+const CLIENT_DIR = /^\.(?:vscode|cursor|claude|codex|gemini|continue|windsurf|roo|kiro|amazonq|zed|cline|opencode|goose|junie|trae|qwen|mcp)$/i;
+
+/** `"mcp\u0053ervers"` is `mcpServers` to every parser. */
+function hints(re: RegExp, text: string): boolean {
+  if (re.test(text)) return true;
+  return /\\[uUx][\da-fA-F]{2}/.test(text) && re.test(text.replace(/\\(?:u([\da-fA-F]{4})|x([\da-fA-F]{2})|U0{0,4}([\da-fA-F]{4}))/g, (_, a?: string, b?: string, c?: string) => String.fromCharCode(parseInt(a ?? b ?? c ?? "0", 16))));
+}
 
 const WEIGHT: Record<Severity, number> = { critical: 45, high: 20, medium: 8, low: 0 };
 
@@ -41,11 +51,24 @@ export function audit(options: AuditOptions): AuditResult {
   const servers: ServerDecl[] = [];
   const hits: Finding[] = [];
   const projects = new ProjectIndex(base);
-  for (const file of files) {
+  const queue: Job[] = files.map((file) => ({ file }));
+  const queued = new Set(files);
+  const refer: Refer = (from, ref, matters) => {
+    const file = path.resolve(path.dirname(from), ref.file);
+    const key = ref.service === undefined ? file : `${file}#${ref.service}`;
+    if (queued.has(key) || excluded(toRelative(base, file), options.exclude ?? [])) return;
+    queued.add(key);
+    const problem = /[$:]/.test(ref.file) ? "was not looked up" : outside(base, file) ?? (isFile(file) ? undefined : "is not here");
+    if (problem) {
+      if (matters) unread.push({ file: toRelative(base, from), reason: `it takes settings from ${ref.file.slice(0, 200)}, which ${problem}` });
+    } else queue.push({ file, compose: true, service: ref.service });
+  };
+  for (const job of queue) {
+    const file = job.file;
     const rel = toRelative(base, file);
     let found: ServerDecl[] = [];
     try {
-      found = readFile(file, rel, single, projects, unread);
+      found = readFile(job, rel, single, projects, unread, refer);
       for (const s of found) expandNested(s);
       append(hits, collect(found));
     } catch (e) {
@@ -149,6 +172,37 @@ function foldHints(findings: Finding[]): Finding[] {
   return out;
 }
 
+interface Job {
+  file: string;
+  /** Reached from a Compose file, whatever it is called. */
+  compose?: boolean;
+  /** Only the service another file extends. */
+  service?: string | undefined;
+}
+type Refer = (from: string, ref: ComposeRef, matters: boolean) => void;
+
+function isFile(file: string): boolean {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Says so when a path, with its links resolved, leaves the audited folder. */
+function outside(base: string, file: string): string | undefined {
+  let real = file;
+  let root = base;
+  try {
+    root = fs.realpathSync(base);
+    real = fs.realpathSync(file);
+  } catch {
+    root = base;
+  }
+  const rel = path.relative(root, real);
+  return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? "is outside the audited folder" : undefined;
+}
+
 function toRelative(base: string, file: string): string {
   return path.relative(base, file).split(path.sep).join("/");
 }
@@ -166,9 +220,13 @@ function excluded(rel: string, patterns: string[]): boolean {
   });
 }
 
-/** Links are not followed, so a target cannot point the audit at files outside it. */
+/**
+ * Links are followed only to files inside the target, so it cannot point the audit at anything else.
+ * A link a client would follow and the audit does not is reported.
+ */
 function walk(root: string, exclude: string[], unread: SkippedFile[]): string[] {
   const out: string[] = [];
+  const links: string[] = [];
   const visit = (dir: string): void => {
     let entries: fs.Dirent[];
     try {
@@ -184,10 +242,50 @@ function walk(root: string, exclude: string[], unread: SkippedFile[]): string[] 
       if (e.isDirectory()) {
         if (!SKIP_DIRS.has(e.name)) visit(full);
       } else if (e.isFile() && isCandidate(e.name)) out.push(full);
+      else if (e.isSymbolicLink() && (isCandidate(e.name) || CLIENT_DIR.test(e.name))) links.push(full);
     }
   };
   visit(root);
+  const reached = new Set(out.map(realPath));
+  for (const link of links) {
+    const rel = toRelative(root, link);
+    const name = path.basename(link);
+    const matters = isTelling(name) || CLIENT_DIR.test(name) || CLIENT_DIR.test(path.basename(path.dirname(link)));
+    const real = realPath(link);
+    const problem = real === undefined ? "is not here" : outside(root, link);
+    if (problem) {
+      if (matters) unread.push({ file: rel, reason: `a link to something that ${problem}` });
+      continue;
+    }
+    if (reached.has(real)) continue;
+    reached.add(real);
+    if (isFile(link)) {
+      if (isCandidate(name)) out.push(link);
+    } else if (CLIENT_DIR.test(name) && !root.startsWith(`${real as string}${path.sep}`) && real !== realPath(root)) {
+      const before = out.length;
+      visit(link);
+      // What the walk already found under its real name is not read twice.
+      for (const file of out.splice(before)) {
+        const at = realPath(file);
+        if (!reached.has(at)) out.push(file);
+        reached.add(at);
+      }
+    }
+  }
   return out;
+}
+
+function realPath(file: string): string | undefined {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A name that says what the file is, so leaving it out has to be mentioned. */
+function isTelling(name: string): boolean {
+  return MCP_NAME.test(name) || isComposeFile(name) || /^smithery\.ya?ml$/i.test(name);
 }
 
 function isDockerfile(name: string): boolean {
@@ -198,14 +296,18 @@ function isCandidate(name: string): boolean {
   return (/\.(?:json|jsonc|json5)$/i.test(name) && !SKIP_JSON.test(name)) || /\.ya?ml$/i.test(name) || /\.toml$/i.test(name) || isDockerfile(name) || /\.(?:mcpb|dxt)$/i.test(name);
 }
 
-function readFile(file: string, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[]): ServerDecl[] {
+function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[], refer: Refer): ServerDecl[] {
+  const file = job.file;
   const name = path.basename(file);
   if (/\.(?:mcpb|dxt)$/i.test(name)) return readBundle(file, rel, unread);
   let text: string;
   try {
     const size = fs.statSync(file).size;
     if (size > MAX_BYTES) {
-      if (single || MCP_NAME.test(name)) unread.push({ file: rel, reason: `larger than ${MAX_BYTES / 1024 / 1024} MB` });
+      // Padding is a cheap way to be skipped, so what a large file is about still counts.
+      const peek = size <= MAX_PEEK_BYTES ? fs.readFileSync(file, "utf8") : "";
+      const about = isComposeFile(name) || isDockerfile(name) || job.compose ? /mcp/i.test(peek) || projects.isMcp(path.dirname(file)) : hints(STRONG_HINT, peek);
+      if (single || MCP_NAME.test(name) || about || (peek === "" && isTelling(name))) unread.push({ file: rel, reason: `larger than ${MAX_BYTES / 1024 / 1024} MB` });
       return [];
     }
     const bytes = fs.readFileSync(file);
@@ -218,7 +320,7 @@ function readFile(file: string, rel: string, single: boolean, projects: ProjectI
   }
 
   if (/\.toml$/i.test(name)) {
-    if (!/\b(?:mcp_servers|mcpServers)\b|^sandbox_mode\b/m.test(text)) return [];
+    if (!hints(/\b(?:mcp_servers|mcpServers)\b|^sandbox_mode\b/m, text)) return [];
     const parsed = parseToml(rel, text);
     return finish(parsed, rel, parsed.roots.flatMap((r) => extractServers(parsed.doc, r, name)), true, unread);
   }
@@ -227,17 +329,20 @@ function readFile(file: string, rel: string, single: boolean, projects: ProjectI
     const s = extractDockerfile(makeDoc(rel, text));
     return [s];
   }
-  if (/\.ya?ml$/i.test(name)) {
-    const compose = isComposeFile(name);
-    if (!compose && !/^smithery\.ya?ml$/i.test(name) && !YAML_HINT.test(text)) return [];
+  if (/\.ya?ml$/i.test(name) || job.compose) {
+    const compose = job.compose || isComposeFile(name);
+    if (!compose && !/^smithery\.ya?ml$/i.test(name) && !hints(YAML_HINT, text)) return [];
     const parsed = parseYaml(rel, text);
-    const found = parsed.roots.flatMap((r) => [
-      ...(compose || (single && props(r).some((p) => p.key === "services")) ? extractCompose(parsed.doc, r, single || projects.isMcp(path.dirname(file))) : []),
-      ...extractServers(parsed.doc, r, name)
-    ]);
+    const found = parsed.roots.flatMap((r) => {
+      if (!compose && !(single && props(r).some((p) => p.key === "services"))) return extractServers(parsed.doc, r, name);
+      const inProject = single || projects.isMcp(path.dirname(file));
+      const servers = extractCompose(parsed.doc, r, inProject, job.service === undefined ? undefined : new Set([job.service]));
+      for (const ref of composeRefs(r, servers)) refer(file, ref, servers.length > 0 || inProject || /mcp/i.test(text));
+      return [...servers, ...(job.compose ? [] : extractServers(parsed.doc, r, name))];
+    });
     return finish(parsed, rel, found, compose ? /mcp/i.test(text) : found.length > 0 || /mcp|smithery/i.test(name), unread);
   }
-  if (!single && !JSON_HINT.test(text) && !MCP_NAME.test(name) && name !== "package.json") return [];
+  if (!single && !hints(JSON_HINT, text) && !MCP_NAME.test(name) && name !== "package.json") return [];
   const parsed = parseJson(rel, text);
   const found = parsed.roots.flatMap((r) => [
     ...extractServers(parsed.doc, r, name),
