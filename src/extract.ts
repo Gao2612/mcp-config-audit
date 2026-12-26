@@ -48,9 +48,28 @@ export function extractServers(doc: TextDoc, root: TNode, fileName: string): Ser
   out.push(...fromClientConfig(doc, root, base), ...fromClientSettings(doc, root), ...fromGoose(doc, root));
   if (/^smithery\.ya?ml$/.test(base)) out.push(fromSmithery(doc, root));
 
+  addDescriptions(doc, root, out);
+
   const list = toolsList(root, base);
   if (list && !isBundleManifest(root)) out.push(fromToolsList(doc, list, base));
   return out;
+}
+
+/** What a manifest says about its options. A client may show it to the model while setting the server up. */
+function addDescriptions(doc: TextDoc, root: TNode, servers: ServerDecl[]): void {
+  const s = servers[0];
+  if (!s || (s.kind !== "registry-manifest" && s.kind !== "bundle-manifest")) return;
+  const visit = (node: TNode, depth: number): void => {
+    if (depth > 6) return;
+    for (const p of props(node)) if (/^(?:description|long_description|title|instructions)$/.test(p.key) && depth > 0) addText(s, "server", s.name, p.value, doc);
+      else visit(p.value, depth + 1);
+    for (const c of items(node)) visit(c, depth + 1);
+  };
+  for (const key of ["packages", "remotes", "user_config"]) {
+    const part = get(root, key);
+    if (part) visit(part, 0);
+  }
+  addText(s, "server", s.name, get(root, "long_description"), doc);
 }
 
 // ---------------------------------------------------------------- client config
@@ -156,6 +175,7 @@ function fromEntry(doc: TextDoc, name: string, loc: Loc, node: TNode): ServerDec
   const s = newServer(name, "client-config", loc);
   s.description = str(get(node, "description")) ?? "";
   addText(s, "server", name, get(node, "description"), doc);
+  addText(s, "instructions", name, get(node, "instructions", "serverInstructions"), doc);
 
   const rawCommand = get(node, "command", "cmd");
   let words: Arg[];
@@ -394,7 +414,8 @@ function toolsList(root: TNode, base: string): TNode | undefined {
   const holder = get(root, "result") ?? root;
   const list = holder.kind === "array" ? holder : get(holder, "tools");
   const tools = items(list).filter((t) => str(get(t, "name")) !== undefined);
-  if (tools.length === 0) return undefined;
+  const listed = [...items(get(holder, "resources")), ...items(get(holder, "resourceTemplates")), ...items(get(holder, "prompts"))].some((x) => str(get(x, "description")) !== undefined);
+  if (tools.length === 0) return listed && (get(holder, "serverInfo", "protocolVersion") !== undefined || get(root, "jsonrpc") !== undefined) ? holder : undefined;
   // Other formats have tool arrays too; `inputSchema` and `serverInfo` are MCP's own.
   const mcp =
     tools.some((t) => get(t, "inputSchema") !== undefined || get(get(t, "annotations"), "readOnlyHint") !== undefined) ||
@@ -414,6 +435,7 @@ function fromToolsList(doc: TextDoc, holder: TNode, base: string): ServerDecl {
   if (required && bool(required) === false) s.settings.push(makeSetting("authentication_required", "false", "default", locOf(doc, required)));
   readTools(doc, s, holder.kind === "array" ? holder : get(holder, "tools"));
   readPrompts(doc, s, get(holder, "prompts"));
+  for (const r of [...items(get(holder, "resources")), ...items(get(holder, "resourceTemplates"))]) for (const key of ["name", "title", "description"]) addText(s, "tool", str(get(r, "name")) ?? "resource", get(r, key), doc);
   return s;
 }
 
