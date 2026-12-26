@@ -32,7 +32,8 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     dev: false,
     disabled: false,
     unmarkedSecrets: [],
-    optionalAuth: []
+    optionalAuth: [],
+    declaresNoAuth: undefined
   };
 }
 
@@ -433,7 +434,7 @@ function fromToolsList(doc: TextDoc, holder: TNode, base: string): ServerDecl {
   addText(s, "server", name, get(holder, "description"), doc);
   addText(s, "instructions", name, get(holder, "instructions"), doc);
   const required = get(get(holder, "authentication"), "required");
-  if (required && bool(required) === false) s.settings.push(makeSetting("authentication_required", "false", "default", locOf(doc, required)));
+  if (required && bool(required) === false) s.declaresNoAuth = locOf(doc, required);
   readTools(doc, s, holder.kind === "array" ? holder : get(holder, "tools"));
   readPrompts(doc, s, get(holder, "prompts"));
   for (const r of [...items(get(holder, "resources")), ...items(get(holder, "resourceTemplates"))]) for (const key of ["name", "title", "description"]) addText(s, "tool", str(get(r, "name")) ?? "resource", get(r, key), doc);

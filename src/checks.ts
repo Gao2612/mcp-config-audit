@@ -263,9 +263,9 @@ export const CHECKS = {
   },
   "secret-common": {
     rule: "CA-005",
-    title: "A well-known default password is set",
+    title: "A default or guessable credential is set",
     cwe: "CWE-1392",
-    why: "Defaults such as admin or changeme are the first thing anyone tries.",
+    why: "Defaults such as admin or changeme are the first thing anyone tries, and one written in a public file is known to everyone.",
     falsePositive: "Fine for a test database that is not reachable from outside.",
     remediation: "Leave the value out so that starting without a real password fails."
   },

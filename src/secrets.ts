@@ -36,6 +36,11 @@ export function looksRandom(v: string): boolean {
   return v.length >= 20 && /^[\w~+/=.-]+$/.test(v) && /\d/.test(v) && /[a-z]/.test(v) && /[A-Z]/.test(v) && new Set(v).size >= 12 && !/[-_.][a-z]{4,}[-_.]/.test(v) && !/0123456789|1234567890|abcdefgh/i.test(v);
 }
 
+/** Written by a person to be read: `acme-dev-secret-for-local-use`, `token-CHANGE-ME-please`. */
+function isReadableDefault(v: string): boolean {
+  return /change[_-]?(?:me|this|in[_-]prod)/i.test(v) || /^[a-z]+(?:[_-](?:[a-z]+|\d{1,4})){2,}$/.test(v);
+}
+
 export function isSecretName(name: string): boolean {
   const key = normalizeKey(name);
   return SECRET_KEY.test(key) && !NOT_SECRET_KEY.test(key);
@@ -65,7 +70,7 @@ export function classifySecret(name: string, value: string): SecretVerdict | und
     return MAYBE_SECRET_KEY.test(key) && !ORDINARY_KEY.test(key) && !NOT_SECRET_KEY.test(key) && !PLACEHOLDER.test(value) && looksRandom(value.trim()) ? { kind: "literal" } : undefined;
   }
   const v = value.trim().replace(/^(?:bearer|basic|token)\s+/i, "");
-  if (COMMON.test(v)) return { kind: "common" };
+  if (COMMON.test(v) || isReadableDefault(v)) return { kind: "common" };
   if (v === "" || PLACEHOLDER.test(v) || /\s/.test(v)) return undefined;
   if (/^(?:true|false|\d{1,7})$/i.test(v) || /^(?:https?:|\/|\.\/|~)/.test(v)) return undefined;
   // `API_KEY=MY_API_KEY` names a variable or repeats the label.

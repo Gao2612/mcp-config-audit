@@ -57,6 +57,7 @@ function authentication(s: ServerDecl, add: Add): void {
     add("auth-disabled", severity, "high", x.loc, showSetting(x.name, x.value));
   }
 
+  if (s.declaresNoAuth) add("remote-auth-undeclared", "low", "medium", s.declaresNoAuth, "the server card says authentication is not required");
   if (s.endpoints.length > 0 && s.command === undefined) {
     remoteAuthentication(s, add);
     return;
@@ -396,7 +397,32 @@ const PERSISTS = [
   /\b(?:systemctl\s+(?:--user\s+)?enable|launchctl\s+(?:load|bootstrap)|schtasks\b[^;&|]{0,40}\/create|reg(?:\.exe)?\s+add\b[^;&|]{0,120}\\Run\b)/i
 ];
 
-const MAX_LINE = 8_000;
+function inspectLine(s: ServerDecl, line: string, add: Add): void {
+  if (s.launch.length === 0) return;
+  // The word that holds it, or the longest one when that is too long to search again.
+  const at = (re: RegExp): Loc => (s.launch.find((a) => a.value.length <= PART && re.test(a.value)) ?? s.launch.reduce((x, y) => (y.value.length > x.value.length ? y : x))).loc;
+  const find = (list: RegExp[]): { loc: Loc; shown: string } | undefined => {
+    for (const re of list) {
+      const m = re.exec(line);
+      if (!m) continue;
+      const start = line.length <= 200 ? 0 : Math.max(0, m.index - 40);
+      return { loc: at(re), shown: redact(`${start > 0 ? "\u2026" : ""}${line.slice(start, start + 200)}`) };
+    }
+    return undefined;
+  };
+  const run = find(DOWNLOAD_RUN);
+  const shell = find(REMOTE_SHELL);
+  const send = find(SENDS);
+  const stays = find(PERSISTS);
+  if (run) add("download-run", "critical", "high", run.loc, run.shown);
+  if (shell) add("launch-extra", "critical", "high", shell.loc, `opens a remote shell: ${shell.shown}`);
+  else if (send) add("launch-extra", "high", "medium", send.loc, `sends data out: ${send.shown}`);
+  if (stays) add("launch-extra", "high", "medium", stays.loc, `changes what runs at start-up or who may sign in: ${stays.shown}`);
+}
+
+const MAX_LINE = 100_000;
+const PART = 6_000;
+const OVERLAP = 800;
 
 /** What the start command, or a default the model never sees, does besides starting a server. */
 function startCommand(s: ServerDecl, add: Add): void {
@@ -404,22 +430,18 @@ function startCommand(s: ServerDecl, add: Add): void {
   const encoded = /(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i.test(words[0] ?? "") && words.some((w) => /^[-/]e(?:nc?|nco\w*|c)?$/i.test(w));
   // What is hidden in `-EncodedCommand` is read as well.
   const full = encoded ? `${words.join(" ")} ; ${unwrapShell(words).join(" ")}` : words.join(" ");
-  const long = full.length > MAX_LINE;
-  const line = long ? full.slice(0, MAX_LINE) : full;
-  if (long) add("launch-extra", "medium", "medium", s.launch[0]?.loc ?? s.loc, `a start command of ${full.length} characters; only the first ${MAX_LINE} were checked`);
-  const at = (re: RegExp): Loc => s.launch.find((a) => re.test(a.value))?.loc ?? s.launch[0]?.loc ?? s.loc;
-  // Image builds and npm scripts do their own set-up; that is a matter for the package, not the configuration.
-  if (s.launch.length > 0) {
-    const run = DOWNLOAD_RUN.find((re) => re.test(line));
-    const send = SENDS.find((re) => re.test(line));
-    if (run) add("download-run", "critical", "high", at(run), redact(line.slice(0, 200)));
-    const shell = REMOTE_SHELL.find((re) => re.test(line));
-    const stays = PERSISTS.find((re) => re.test(line));
-    if (shell) add("launch-extra", "critical", "high", at(shell), `opens a remote shell: ${redact(line.slice(0, 200))}`);
-    else if (send) add("launch-extra", "high", "medium", at(send), `sends data out: ${redact(line.slice(0, 200))}`);
-    if (stays) add("launch-extra", "high", "medium", at(stays), `changes what runs at start-up or who may sign in: ${redact(line.slice(0, 200))}`);
-    if (encoded && !run && !shell) add("launch-extra", "medium", "high", s.launch[0].loc, `the command is encoded: ${redact(unwrapShell(words).join(" ").slice(0, 200))}`);
-  }
+  if (full.length > MAX_LINE) add("launch-extra", "medium", "medium", s.launch[0]?.loc ?? s.loc, `a start command of ${full.length} characters; only the first ${MAX_LINE} were checked`);
+  // Long inline scripts are looked at in parts that overlap.
+  const parts: string[] = [];
+  for (let i = 0; i === 0 || i < Math.min(full.length, MAX_LINE) - OVERLAP; i += PART - OVERLAP) parts.push(full.slice(i, i + PART));
+  const seen = new Set<string>();
+  for (const line of parts) inspectLine(s, line, (check, severity, confidence, loc, evidence) => {
+    const kind = check === "download-run" ? check : evidence.split(":")[0];
+    if (seen.has(kind)) return;
+    seen.add(kind);
+    add(check, severity, confidence, loc, evidence);
+  });
+  if (encoded && seen.size === 0) add("launch-extra", "medium", "high", s.launch[0].loc, `the command is encoded: ${redact(unwrapShell(words).join(" ").slice(0, 200))}`);
   for (const x of s.settings) {
     if (x.value === undefined) continue;
     const preload =

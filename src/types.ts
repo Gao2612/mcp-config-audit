@@ -138,6 +138,8 @@ export interface ServerDecl {
   unmarkedSecrets: Setting[];
   /** Auth headers that the manifest says are optional. */
   optionalAuth: Setting[];
+  /** The server's own card says it needs no authentication. */
+  declaresNoAuth: Loc | undefined;
 }
 
 export interface Finding {

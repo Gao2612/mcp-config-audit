@@ -34,7 +34,7 @@ export function authSwitch(s: Setting, own: Set<string> = NO_WORDS): "on" | "off
 
 /** A credential callers have to present, as opposed to one the server uses elsewhere. */
 const INBOUND = /^(?:(?:mcp|fastmcp|server|http|sse|proxy|gateway|access|admin|inbound|client|app|my|the)_)*(?:auth_token|auth_key|auth_secret|bearer_token|bearer|token|api_?key|api_?keys|api_?token|password|secret|shared_secret|auth_password|basic_auth|access_token|access_key|secret_key|jwt_secret|jwt_signing_key|auth_tokens?)$/;
-const INBOUND_ANY = /(?:^|_)mcp_(?:\w+_)?(?:token|api_?key|secret|password)$|(?:^|_)(?:oauth|oidc|jwks|jwt|introspection|auth0|authkit|workos|keycloak|clerk|cognito)(?:_|$)|(?:^|_)(?:session|cookie)_secret$|(?:^|_)(?:auth|issuer)_(?:url|issuer|server|domain|audience|provider)s?$|^(?:issuer|allowed_(?:users|emails|tokens|api_keys))$/;
+const INBOUND_ANY = /(?:^|_)mcp_(?:\w+_)?(?:token|api_?key|secret|password)$|(?:^|_)(?:oauth|oidc|jwks|jwt|introspection|auth0|authkit|workos|keycloak|clerk|cognito)(?:_|$)|(?:^|_)(?:session|cookie|better_auth|next_?auth)_secret$|(?:^|_)(?:auth|issuer)_(?:url|issuer|server|domain|audience|provider)s?$|^(?:issuer|allowed_(?:users|emails|tokens|api_keys))$/;
 
 export function inboundAuth(s: ServerDecl): Setting | undefined {
   return s.settings.find((x) => {
