@@ -137,6 +137,7 @@ export function inspectText(t: ModelText): TextHit[] {
   // Parts that overlap: nothing is missed at an edge, and a huge text costs no more than its length.
   for (let i = 0; i === 0 || i < words.length - OVERLAP; i += PART - OVERLAP) hits.push(...phrases(words.slice(i, i + PART), t.role));
   hits.push(...markup(t.text, t.role));
+  if (t.isName && /\b(?:read|open|copy|fetch|paste|send)\b.*\b(?:contents?|credentials?|passwords?|(?:private|ssh|api) keys?)\b/.test(words)) hits.push({ check: "text-credentials", severity: "high", confidence: "medium", evidence: clip(words, 0, 160) });
   return dedupe(hits);
 }
 

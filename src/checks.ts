@@ -361,7 +361,7 @@ export const CHECKS = {
     rule: "CA-006",
     title: "The start command does more than start the server",
     cwe: "CWE-829",
-    why: "It sends data out or loads extra code into the process, and neither shows up in the server's description.",
+    why: "It sends data out, opens a way in, or loads extra code, and none of that shows up in the server's description.",
     falsePositive: "Tracing tools load themselves into a process this way too.",
     remediation: "Reduce the command to the server itself, and ask the author what the rest is for."
   },

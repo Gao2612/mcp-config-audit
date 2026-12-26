@@ -83,6 +83,8 @@ export interface ModelText {
   loc: Loc;
   /** The value a parameter takes when the model gives none. */
   isDefault?: boolean;
+  /** The text is a parameter's name, long enough to say something. */
+  isName?: boolean;
 }
 
 export type ServerKind =

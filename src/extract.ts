@@ -1,6 +1,7 @@
 import { isUnconfined, readContainerRun, readDockerfile, readPort, readVolume, splitCommand, unwrapShell } from "./container.js";
 import { isSecretName } from "./secrets.js";
 import { makeSetting, normalizeKey, settingsFromArgs } from "./settings.js";
+import { append } from "./append.js";
 import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, type TProp } from "./tree.js";
 import type { Arg, Loc, ModelText, ServerDecl, ServerKind, Setting, ToolDecl, ToolParam } from "./types.js";
 
@@ -42,10 +43,10 @@ export function extractServers(doc: TextDoc, root: TNode, fileName: string): Ser
 
   // The registry API wraps each manifest as `{ "server": { ... } }`.
   const wrapped = [get(root, "server"), ...items(get(root, "servers")).map((s) => get(s, "server") ?? s)];
-  for (const manifest of [root, ...wrapped]) if (manifest && isRegistryManifest(manifest)) out.push(...fromRegistryManifest(doc, manifest));
+  for (const manifest of [root, ...wrapped]) if (manifest && isRegistryManifest(manifest)) append(out, fromRegistryManifest(doc, manifest));
 
   if (isBundleManifest(root)) out.push(fromBundleManifest(doc, root));
-  out.push(...fromClientConfig(doc, root, base), ...fromClientSettings(doc, root), ...fromGoose(doc, root));
+  append(out, fromClientConfig(doc, root, base), fromClientSettings(doc, root), fromGoose(doc, root));
   if (/^smithery\.ya?ml$/.test(base)) out.push(fromSmithery(doc, root));
 
   addDescriptions(doc, root, out);
@@ -187,7 +188,7 @@ function fromEntry(doc: TextDoc, name: string, loc: Loc, node: TNode): ServerDec
     words = c === undefined || !rawCommand ? [] : /\s-|^\w+\s/.test(c) ? toArgs(doc, rawCommand) : [{ value: c, loc: locOf(doc, rawCommand) }];
   }
   words = [...words, ...toArgs(doc, get(node, "args"))];
-  s.settings.push(...toSettings(doc, get(node, "env") ?? get(rawCommand, "env"), "env"), ...toSettings(doc, get(node, "environment", "envs"), "env"));
+  append(s.settings, toSettings(doc, get(node, "env") ?? get(rawCommand, "env"), "env"), toSettings(doc, get(node, "environment", "envs"), "env"));
   applyCommand(s, words);
 
   for (const key of ["url", "httpUrl", "serverUrl", "uri"]) {
@@ -195,12 +196,12 @@ function fromEntry(doc: TextDoc, name: string, loc: Loc, node: TNode): ServerDec
     const value = str(url);
     if (url && value !== undefined) s.endpoints.push({ value, loc: locOf(doc, url) });
   }
-  s.headers.push(...toSettings(doc, get(node, "headers") ?? get(node, "http_headers") ?? get(get(node, "requestInit"), "headers"), "header"));
+  append(s.headers, toSettings(doc, get(node, "headers") ?? get(node, "http_headers") ?? get(get(node, "requestInit"), "headers"), "header"));
   if (get(node, "envFile", "env_file", "env_vars")) s.unseenSettings = "an env file";
   if (get(node, "oauth", "auth", "bearer_token_env_var", "headersHelper", "authProviderType")) s.unseenSettings = "the client's own sign-in setting";
   for (const key of ["autoApprove", "alwaysAllow", "autoAllow", "auto_approve", "always_allow", "allowedWithoutConfirmation"]) {
     const list = get(node, key);
-    if (list?.kind === "array") s.autoApprove.push(...toArgs(doc, list));
+    if (list?.kind === "array") append(s.autoApprove, toArgs(doc, list));
     else if (list && bool(list) === true) s.trustAll = locOf(doc, list);
     else if (list && /^(?:\*|all|true|always)$/i.test(str(list) ?? "")) s.autoApprove.push({ value: "*", loc: locOf(doc, list) });
   }
@@ -234,7 +235,7 @@ export function applyCommand(s: ServerDecl, words: Arg[]): void {
   while (rest.length > 0) {
     const w = rest[0].value;
     if (/^[A-Za-z_]\w*=/.test(w)) {
-      s.settings.push(...settingsFromArgs([rest[0]]));
+      append(s.settings, settingsFromArgs([rest[0]]));
       rest = rest.slice(1);
     } else if (/^(?:env|cross-env|exec)$/.test(w)) rest = rest.slice(1);
     else if (/^cmd(?:\.exe)?$/i.test(w) && /^\/c$/i.test(rest[1]?.value ?? "")) rest = rest.slice(2);
@@ -254,13 +255,13 @@ export function applyCommand(s: ServerDecl, words: Arg[]): void {
     const run = readContainerRun(rest.slice(1));
     if (run) {
       s.container = true;
-      s.settings.push(...run.settings, ...settingsFromArgs(run.rest));
-      s.mounts.push(...run.mounts);
-      s.publishes.push(...run.publishes);
-      s.isolationOff.push(...run.isolationOff);
+      append(s.settings, run.settings, settingsFromArgs(run.rest));
+      append(s.mounts, run.mounts);
+      append(s.publishes, run.publishes);
+      append(s.isolationOff, run.isolationOff);
       s.hostNetwork ??= run.hostNetwork;
       if (run.envFile) s.unseenSettings = "an env file";
-      s.args.push(...(run.image ? [{ value: run.image, loc: rest[0].loc }] : []), ...run.rest);
+      append(s.args, (run.image ? [{ value: run.image, loc: rest[0].loc }] : []), run.rest);
       return;
     }
   }
@@ -270,15 +271,15 @@ export function applyCommand(s: ServerDecl, words: Arg[]): void {
     for (const part of splitChain(inner)) applyCommand(s, part.map((value) => ({ value, loc })));
     return;
   }
-  s.args.push(...rest.slice(1));
-  s.settings.push(...settingsFromArgs(rest.slice(1)));
+  append(s.args, rest.slice(1));
+  append(s.settings, settingsFromArgs(rest.slice(1)));
 }
 
 /** `UVICORN_ARGS="--host 0.0.0.0"` is a command line inside a variable. */
 export function expandNested(s: ServerDecl): void {
   for (const x of [...s.settings]) {
     if (x.origin === "header" || !x.value || !/(?:^|_)(?:args|arguments|opts|options|flags|cmd|command)$/.test(x.key) || !/^\s*--?[A-Za-z]/.test(x.value)) continue;
-    s.settings.push(...settingsFromArgs(splitCommand(x.value).map((value) => ({ value, loc: x.loc }))));
+    append(s.settings, settingsFromArgs(splitCommand(x.value).map((value) => ({ value, loc: x.loc }))));
   }
 }
 
@@ -319,19 +320,19 @@ function fromRegistryManifest(doc: TextDoc, root: TNode): ServerDecl[] {
     if (s.container || s.command === "docker") {
       const run = readContainerRun([{ value: "run", loc: s.loc }, ...runtime]);
       if (run) {
-        s.settings.push(...run.settings);
-        s.mounts.push(...run.mounts);
-        s.publishes.push(...run.publishes);
-        s.isolationOff.push(...run.isolationOff);
+        append(s.settings, run.settings);
+        append(s.mounts, run.mounts);
+        append(s.publishes, run.publishes);
+        append(s.isolationOff, run.isolationOff);
         s.hostNetwork ??= run.hostNetwork;
       }
     } else {
-      s.args.push(...runtime);
-      s.settings.push(...settingsFromArgs(runtime));
+      append(s.args, runtime);
+      append(s.settings, settingsFromArgs(runtime));
     }
     const own = namedArguments(doc, s, get(pkg, "packageArguments", "package_arguments"));
-    s.args.push(...own);
-    s.settings.push(...settingsFromArgs(own));
+    append(s.args, own);
+    append(s.settings, settingsFromArgs(own));
     for (const env of items(get(pkg, "environmentVariables", "environment_variables"))) {
       const key = str(get(env, "name"));
       if (key === undefined) continue;
@@ -390,7 +391,7 @@ function fromBundleManifest(doc: TextDoc, root: TNode): ServerDecl {
   s.description = str(get(root, "description")) ?? "";
   addText(s, "server", name, get(root, "description"), doc);
   const config = get(get(root, "server"), "mcp_config");
-  s.settings.push(...toSettings(doc, get(config, "env"), "env"));
+  append(s.settings, toSettings(doc, get(config, "env"), "env"));
   applyCommand(s, [...toArgs(doc, get(config, "command")), ...toArgs(doc, get(config, "args"))]);
   for (const p of props(get(root, "user_config"))) {
     const secret = isSecretName(p.key) && (str(get(p.value, "type")) ?? "string") === "string";
@@ -495,7 +496,7 @@ function readSchema(doc: TextDoc, s: ServerDecl, tool: ToolDecl | undefined, sch
       for (const p of node.props) {
         // A property name is shown to the model as well.
         const words = p.key.split(/[_\s-]+|(?<=[a-z])(?=[A-Z])/);
-        if (words.length >= 5) s.texts.push({ text: words.join(" "), role: "parameter", owner, loc: locAt(doc, p.offset, p.value.path) });
+        if (words.length >= 5) s.texts.push({ isName: true, text: words.join(" "), role: "parameter", owner, loc: locAt(doc, p.offset, p.value.path) });
         visit(p.value, p.key);
       }
   };
@@ -520,7 +521,7 @@ function fromSmithery(doc: TextDoc, root: TNode): ServerDecl {
     const value = str(def);
     if (def && value !== undefined) s.settings.push(makeSetting(p.key, value, "default", locOf(doc, def)));
   }
-  s.settings.push(...toSettings(doc, get(start, "exampleConfig") ?? get(root, "exampleConfig"), "default"));
+  append(s.settings, toSettings(doc, get(start, "exampleConfig") ?? get(root, "exampleConfig"), "default"));
   return s;
 }
 
@@ -570,7 +571,7 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean)
 
     const s = newServer(p.key, "compose", locAt(doc, p.offset, node.path));
     s.container = true;
-    s.settings.push(...env);
+    append(s.settings, env);
     if (image) s.args.push({ value: image, loc: locOf(doc, get(node, "image") as TNode) });
     applyCommand(s, words);
     s.container = true;
@@ -612,7 +613,7 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean)
 export function extractDockerfile(doc: TextDoc): ServerDecl {
   const info = readDockerfile(doc.text, (offset, path) => locAt(doc, offset, path));
   const s = newServer("Dockerfile", "dockerfile", info.command[0]?.loc ?? locAt(doc, 0, ""));
-  s.settings.push(...info.env);
+  append(s.settings, info.env);
   applyCommand(s, info.command);
   s.container = true;
   return s;

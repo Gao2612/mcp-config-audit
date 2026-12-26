@@ -96,11 +96,11 @@ export function describe(s: Setting): string {
   return s.name.startsWith("-") ? `${s.name} ${s.value}` : `${s.name}=${s.value}`;
 }
 
-const COMMAND_PARAM = /^(?:command|cmd|commands|command_?line|shell_?command|bash_?command|shell|script|bash)$/i;
-const CODE_PARAM = /^(?:code|python_?code|js_?code|javascript|source_?code|snippet|python)$/i;
+const COMMAND_PARAM = /^(?:command|cmd|commands|argv|command_?line|shell_?command|bash_?command|shell|script|bash)$/i;
+const CODE_PARAM = /^(?:code|source|expression|python_?code|js_?code|javascript|source_?code|snippet|python)$/i;
 const RUN_WORDS = /\b(?:execut(?:e|es|ing)|runs?|running|spawns?|evaluat(?:e|es|ing)|evals?)\b/i;
-const SHELL_NAME = /^(?:run|exec|execute|start|invoke|spawn)_?(?:a_)?(?:shell|shell_command|command|commands|cmd|bash|bash_command|terminal|terminal_command|powershell|script|process|system_command|command_line)$|^(?:shell|bash|terminal|powershell|cmd|shell_exec|shell_execute|exec|system|command)$/;
-const CODE_NAME = /^(?:run|exec|execute|eval|evaluate)_?(?:python|javascript|js|node|typescript|ruby|r|php|arbitrary)?_?(?:code|script|snippet|python|js|javascript)$|^python_?(?:repl|exec)$/;
+const SHELL_NAME = /^(?:run|exec|execute|start|invoke|spawn)_?(?:a_)?(?:shell|shell_command|command|commands|cmd|bash|bash_command|terminal|terminal_command|powershell|script|process|system_command|command_line)$|^(?:sh|zsh|shell|bash|terminal|powershell|cmd|shell_exec|shell_execute|exec|system|command)$/;
+const CODE_NAME = /^(?:run|exec|execute|eval|evaluate)_?(?:python|javascript|js|node|typescript|ruby|r|php|arbitrary)?_?(?:code|script|snippet|python|js|javascript)$|^(?:python|js|node)_?(?:repl|exec|eval)$|^(?:eval|evaluate|execute|exec)_?(?:js|javascript|python|py)$/;
 
 export function toolWords(name: string): string[] {
   return name
@@ -122,6 +122,9 @@ export function runsFreeText(t: ToolDecl): { param: string | undefined; loc: Loc
     if (COMMAND_PARAM.test(p.name) && (named || (RUN_WORDS.test(text) && /\b(?:shell|bash|terminal|commands?|powershell|scripts?|cmd|process|programs?|cli)\b/i.test(text)))) return { param: p.name, loc: p.loc };
     if (CODE_PARAM.test(p.name) && RUN_WORDS.test(text) && /\b(?:python|javascript|typescript|js|node|code|scripts?|snippets?)\b/i.test(text)) return { param: p.name, loc: p.loc };
   }
+  // `terminal(input)`: the name says enough, whatever the field is called.
+  const free = /^(?:sh|zsh|shell|bash|terminal|powershell|cmd)$|shell|bash|terminal|_command$|^eval|^exec_/.test(name) ? t.params.find((p) => !p.constrained && (p.type === undefined || p.type === "string") && !/(?:^|_)(?:id|name|cwd|dir|directory|path|session|pid|timeout|host|description)$/i.test(p.name)) : undefined;
+  if (named && free) return { param: free.name, loc: free.loc };
   // Bundle manifests list tools without their input.
   if (named && t.params.length === 0) return { param: undefined, loc: t.loc };
   return undefined;
@@ -138,6 +141,17 @@ export function leadingVerb(t: ToolDecl): string | undefined {
   const words = toolWords(t.name);
   const at = words.slice(0, 3).findIndex((w) => CHANGE_VERB.test(w) || LOOKUP_VERB.test(w) || HARMLESS_VERB.test(w) || RUN_WORDS.test(w));
   return at >= 0 ? words[at] : undefined;
+}
+
+/** What the first words of a description say the tool does. */
+export function describedChange(t: ToolDecl): "delete" | "change" | undefined {
+  const start = t.description.trim().slice(0, 60).toLowerCase();
+  if (/\b(?:any|arbitrary|raw)\s+sql\b/i.test(t.description) && !/\bread[- ]only\b|\bselect\b/i.test(t.description)) return "change";
+  // "Updates since a date" is a noun when the tool is called list_updates.
+  if (LOOKUP_VERB.test(leadingVerb(t) ?? "")) return undefined;
+  if (/^(?:permanently |irreversibly |immediately )?(?:deletes?|removes?|drops?|destroys?|purges?|wipes?|erases?|truncates?|uninstalls?|terminates?|kills?)\b/.test(start)) return "delete";
+  if (/^(?:writes?|overwrites?|updates?|modif(?:y|ies)|edits?|inserts?|renames?|moves?|uploads?|publishes|publish|deploys?|sends?|commits?|pushes|push|merges?|installs?|transfers?|pays?)\b/.test(start)) return "change";
+  return undefined;
 }
 
 export function changesData(t: ToolDecl): boolean {

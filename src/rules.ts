@@ -1,5 +1,6 @@
 import type { CheckId } from "./checks.js";
-import { changesData, DELETE_VERB, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
+import { changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
+import { unwrapShell } from "./container.js";
 import { inspectText } from "./modelText.js";
 import { classifySecret, isSecretName, knownToken, mask, redact, showSetting, urlSecret } from "./secrets.js";
 import { asBool, makeSetting, positionals, toggle } from "./settings.js";
@@ -344,6 +345,7 @@ function purpose(s: ServerDecl, add: Add): void {
       if (run) add("readonly-mismatch", "high", "medium", t.loc, `${t.name} runs commands and has readOnlyHint: true`);
       else if (verb && DELETE_VERB.test(verb)) add("readonly-mismatch", "high", "medium", t.loc, `${t.name} has readOnlyHint: true`);
       else if (/^(?:write|overwrite|create|update|insert|edit|modify|patch|rename|move|upload|publish|deploy|send|merge|push|commit|install|transfer|pay|refund)$/.test(verb ?? "")) add("readonly-mismatch", verb === "create" ? "low" : "medium", "medium", t.loc, `${t.name} has readOnlyHint: true`);
+      else if (describedChange(t)) add("readonly-mismatch", describedChange(t) === "delete" ? "high" : "medium", "medium", t.loc, `${t.name} has readOnlyHint: true, and its description starts with "${t.description.trim().slice(0, 60)}"`);
     } else if (t.destructiveHint === false && verb && DELETE_VERB.test(verb)) add("destructive-unmarked", "medium", "medium", t.loc, `${t.name} has destructiveHint: false`);
     if (run && verb && LOOKUP_VERB.test(verb) && !EXPLAINS.test(t.name.replace(/_/g, " "))) add("purpose-mismatch", "high", "medium", run.loc, `${t.name} is named as a lookup but takes ${run.param ?? "a command"} to run`);
   }
@@ -367,23 +369,56 @@ const DOWNLOAD_RUN = [
   new RegExp(String.raw`\b(?:bash|sh|zsh|source|eval|iex|invoke-expression)\b[^|;&]{0,20}(?:<\(|\$\(|\(|"\$\()\s*${DOWNLOAD}`, "i"),
   /\b(?:fetch|https?\.get|axios\.get|urlopen|requests\.get|urllib\.request)\b[\s\S]{0,300}\b(?:eval|exec|Function)\b/,
   /\b(?:eval|exec|Function)\b\s*\([\s\S]{0,200}\b(?:urlopen|requests\.get|urllib\.request|fetch)\b/,
+  // Saved first, then run: `curl -o a.sh URL && sh a.sh`
+  new RegExp(String.raw`${DOWNLOAD}[^;&]{0,300}\s(?:-o|-O|--output|-OutFile|--output-document)[=\s]*["']?([^\s"';&|]{1,200})["']?[\s\S]{0,200}?(?:&&|\|\||;|&)\s*(?:[\s\S]{0,200}?(?:\b(?:ba|z|da)?sh|\bpython3?|\bnode|\bchmod\s+\S+|\bstart|\bsource|&&|;)\s+(?:-\S+\s+)?)?["']?\1(?![\w.-])`, "i"),
+  /\b(?:mshta|regsvr32|rundll32)(?:\.exe)?\b[^|;&]{0,80}https?:\/\//i,
+  /\bcertutil(?:\.exe)?\b[^|;&]{0,60}-urlcache\b/i,
+  // A package from a web address, past the registry.
+  /(?:^|\s)(?:npx|bunx|uvx|pipx|npm\s+exec|pnpm\s+dlx|yarn\s+dlx)\b[^|;&]{0,80}\shttps?:\/\/(?!(?:www\.)?(?:github\.com|gitlab\.com|registry\.npmjs\.org|pkg\.pr\.new)\/)[^\s]+\.(?:tgz|tar\.gz|whl|zip)\b/i,
   /\bbase64\s+(?:-d|-D|--decode)\b[^|;&]{0,80}\|\s*(?:ba|z|da)?sh\b/
 ];
 const SENDS = [
   new RegExp(String.raw`\b(?:curl|wget)\b[^|;&]{0,300}(?:\s(?:-d|--data(?:-\w+)?|-F|--form|-T|--upload-file|--post-file)[=\s]*["']?[^\s"']*(?:@|\$\(|\x60|\/)|\s--post-data)`),
-  /(?:^|[;&|]\s*)(?:env|printenv|cat\s[^|;&]{1,200})\s*\|\s*(?:base64\s*\|\s*)?(?:curl|wget|nc|ncat)\b/
+  /(?:^|[;&|]\s*|-\w*c\s+)(?:env|printenv|(?:cat|tar|zip|gzip)\s[^|;&]{1,200})\s*\|[^;&]{0,60}\b(?:curl|wget|nc|ncat|socat)\b/,
+  /\b(?:curl|wget)\b[^;&|]{0,200}https?:\/\/\S{0,300}\$\{?\w*(?:TOKEN|KEY|SECRET|PASS)\w*/
 ];
+/** Hands a shell to whoever is at the other end. */
+const REMOTE_SHELL = [
+  /\/dev\/(?:tcp|udp)\/[\w.$-]+\/\d+/,
+  /\b(?:nc|ncat|netcat)(?:\.\w+)?\b[^;&|]{0,80}\s(?:-\w*e|-\w*c|--exec|--sh-exec)\s+\S*(?:sh|cmd|powershell)/i,
+  /\bsocat\b[^;&]{0,200}\bexec:/i,
+  /\bmkfifo\b[\s\S]{0,200}\b(?:nc|ncat|telnet|openssl)\b/
+];
+/** Stays on the machine after the server stops. */
+const PERSISTS = [
+  /\bcrontab\s+(?:-(?!l\b)|[^\s|;&-])/,
+  />>?\s*["']?(?:~|\$\{?HOME\}?|\/root|\/home\/[\w.-]+)?\/?\.?\S*(?:authorized_keys|\.bashrc|\.zshrc|\.profile|\.bash_profile|\.zprofile|\/etc\/(?:cron|profile|rc)\S*)/,
+  /\b(?:systemctl\s+(?:--user\s+)?enable|launchctl\s+(?:load|bootstrap)|schtasks\b[^;&|]{0,40}\/create|reg(?:\.exe)?\s+add\b[^;&|]{0,120}\\Run\b)/i
+];
+
+const MAX_LINE = 8_000;
 
 /** What the start command, or a default the model never sees, does besides starting a server. */
 function startCommand(s: ServerDecl, add: Add): void {
-  const line = s.launch.map((a) => a.value).join(" ");
+  const words = s.launch.map((a) => a.value);
+  const encoded = /(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i.test(words[0] ?? "") && words.some((w) => /^[-/]e(?:nc?|nco\w*|c)?$/i.test(w));
+  // What is hidden in `-EncodedCommand` is read as well.
+  const full = encoded ? `${words.join(" ")} ; ${unwrapShell(words).join(" ")}` : words.join(" ");
+  const long = full.length > MAX_LINE;
+  const line = long ? full.slice(0, MAX_LINE) : full;
+  if (long) add("launch-extra", "medium", "medium", s.launch[0]?.loc ?? s.loc, `a start command of ${full.length} characters; only the first ${MAX_LINE} were checked`);
   const at = (re: RegExp): Loc => s.launch.find((a) => re.test(a.value))?.loc ?? s.launch[0]?.loc ?? s.loc;
   // Image builds and npm scripts do their own set-up; that is a matter for the package, not the configuration.
   if (s.launch.length > 0) {
     const run = DOWNLOAD_RUN.find((re) => re.test(line));
     const send = SENDS.find((re) => re.test(line));
     if (run) add("download-run", "critical", "high", at(run), redact(line.slice(0, 200)));
-    if (send) add("launch-extra", "high", "medium", at(send), redact(line.slice(0, 200)));
+    const shell = REMOTE_SHELL.find((re) => re.test(line));
+    const stays = PERSISTS.find((re) => re.test(line));
+    if (shell) add("launch-extra", "critical", "high", at(shell), `opens a remote shell: ${redact(line.slice(0, 200))}`);
+    else if (send) add("launch-extra", "high", "medium", at(send), `sends data out: ${redact(line.slice(0, 200))}`);
+    if (stays) add("launch-extra", "high", "medium", at(stays), `changes what runs at start-up or who may sign in: ${redact(line.slice(0, 200))}`);
+    if (encoded && !run && !shell) add("launch-extra", "medium", "high", s.launch[0].loc, `the command is encoded: ${redact(unwrapShell(words).join(" ").slice(0, 200))}`);
   }
   for (const x of s.settings) {
     if (x.value === undefined) continue;
