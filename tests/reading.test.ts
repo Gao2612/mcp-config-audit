@@ -137,3 +137,27 @@ test("a packed bundle is read without unpacking it", () => {
   const huge = zip([["manifest.json", Buffer.alloc(5 * 1024 * 1024, 32)]]);
   assert.match(auditFiles({ "b.mcpb": huge }).unread[0].reason, /could not be read/);
 });
+
+test("one file made to break the audit does not hide the others", () => {
+  const many = Array.from({ length: 150_000 }, (_, i) => `--a${i}`);
+  const r = auditFiles({ "a/mcp.json": JSON.stringify({ mcpServers: { s: { command: "x", args: many } } }), "b/mcp.json": { mcpServers: { s: open } } });
+  assert.deepEqual(checks(r), ["auto-approve-all:high", "launch-extra:medium"]);
+});
+
+test("large files are read in reasonable time", () => {
+  const files: Record<string, string> = {
+    "config.toml": `[mcp_servers.x]\ncommand = 'x'\n${Array.from({ length: 60_000 }, (_, i) => `[a.b${i}]\nc = 1\n`).join("")}`,
+    "Dockerfile.mcp": `FROM a\nENV ${"A=0.0.0.0 \\\n".repeat(100_000)}`,
+    "mcp.json": JSON.stringify({ mcpServers: { s: { command: "sh", args: ["-c", "curl a -o b && ".repeat(100_000)] } } })
+  };
+  for (const [name, content] of Object.entries(files)) {
+    const start = Date.now();
+    auditFiles({ [name]: content });
+    assert.ok(Date.now() - start < 15_000, `${name} took ${Date.now() - start} ms`);
+  }
+});
+
+test("UTF-16 in either byte order", () => {
+  const big = Buffer.from(`\ufeff${JSON.stringify({ mcpServers: { s: open } })}`, "utf16le").swap16();
+  assert.deepEqual(checks(auditFiles({ "mcp.json": big })), ["auto-approve-all:high"]);
+});

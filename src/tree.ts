@@ -1,3 +1,4 @@
+import { append } from "./append.js";
 import { parseTree, printParseErrorCode, type Node as JsonNode, type ParseError } from "jsonc-parser";
 import { isAlias, isMap, isScalar, isSeq, LineCounter, parseAllDocuments, type Document } from "yaml";
 import type { Loc } from "./types.js";
@@ -130,7 +131,7 @@ function fromYaml(node: unknown, path: string, fallback: number, doc: Document.P
       const at = isScalar(pair.key) ? (pair.key.range?.[0] ?? offset) : offset;
       if (key === "<<") {
         const m = fromYaml(pair.value, path, at, doc, budget, depth + 1);
-        for (const src of m.kind === "array" ? m.items : [m]) if (src.kind === "object") merged.push(...src.props);
+        for (const src of m.kind === "array" ? m.items : [m]) if (src.kind === "object") append(merged, src.props);
       } else {
         own.push({ key, offset: at, value: fromYaml(pair.value, childPath(path, key), at, doc, budget, depth + 1) });
       }

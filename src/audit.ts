@@ -1,3 +1,4 @@
+import { append } from "./append.js";
 import fs from "node:fs";
 import path from "node:path";
 import { CHECKS } from "./checks.js";
@@ -38,16 +39,26 @@ export function audit(options: AuditOptions): AuditResult {
 
   const audited: AuditResult["audited"] = [];
   const servers: ServerDecl[] = [];
+  const hits: Finding[] = [];
   const projects = new ProjectIndex(base);
   for (const file of files) {
-    const found = readFile(file, toRelative(base, file), single, projects, unread);
+    const rel = toRelative(base, file);
+    let found: ServerDecl[] = [];
+    try {
+      found = readFile(file, rel, single, projects, unread);
+      for (const s of found) expandNested(s);
+      append(hits, collect(found));
+    } catch (e) {
+      // One file made to break the audit must not hide what is in the others.
+      unread.push({ file: rel, reason: `could not be audited: ${e instanceof Error ? e.message.split("\n")[0] : "unknown error"}` });
+      continue;
+    }
     if (found.length === 0) continue;
-    for (const s of found) expandNested(s);
-    servers.push(...found);
+    append(servers, found);
     audited.push({ file: found[0].loc.file, kinds: [...new Set(found.map((s) => s.kind))], servers: [...new Set(found.map((s) => s.name))] });
   }
 
-  const all = collect(servers);
+  const all = inOrder(hits);
   const min = options.minSeverity ? SEVERITY_RANK[options.minSeverity] : 0;
   const findings = all.filter((f) => SEVERITY_RANK[f.severity] >= min);
   const bySeverity: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
@@ -109,7 +120,11 @@ function collect(servers: ServerDecl[]): Finding[] {
       });
     }
   }
-  return foldHints([...out.values()]).sort(
+  return foldHints([...out.values()]);
+}
+
+function inOrder(findings: Finding[]): Finding[] {
+  return findings.sort(
     (a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || a.ruleId.localeCompare(b.ruleId) || a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column
   );
 }
@@ -194,6 +209,7 @@ function readFile(file: string, rel: string, single: boolean, projects: ProjectI
       return [];
     }
     const bytes = fs.readFileSync(file);
+    if (bytes.length % 2 === 0 && bytes[0] === 0xfe && bytes[1] === 0xff) bytes.swap16();
     const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe;
     text = bytes.toString(utf16 ? "utf16le" : "utf8");
   } catch (e) {

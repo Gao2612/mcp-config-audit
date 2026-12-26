@@ -102,7 +102,8 @@ function main(argv: string[]): number {
 
 function write(text: string, output: string | undefined): void {
   if (output === undefined) {
-    fs.writeSync(1, `${text}\n`);
+    // Not writeSync: a slow reader at the other end of a pipe would cut a long report short.
+    process.stdout.write(`${text}\n`);
     return;
   }
   const file = path.resolve(output);

@@ -2,6 +2,15 @@ import { makeDoc, type ParsedDoc, type TNode, type TProp } from "./tree.js";
 
 type Obj = Extract<TNode, { kind: "object" }>;
 
+/** Finding a table by name among thousands. */
+const index = new WeakMap<Obj, Map<string, TProp>>();
+
+function names(node: Obj): Map<string, TProp> {
+  const known = index.get(node) ?? new Map<string, TProp>();
+  index.set(node, known);
+  return known;
+}
+
 /** Reads the parts of TOML that client configuration uses, keeping positions. */
 export function parseToml(file: string, text: string): ParsedDoc {
   const doc = makeDoc(file, text);
@@ -94,10 +103,12 @@ class Reader {
     keys.forEach(({ key, at: keyAt }, n) => {
       const last = n === keys.length - 1;
       const path = joinPath(node.path, key);
-      let prop: TProp | undefined = node.props.find((p) => p.key === key);
+      const known = names(node);
+      let prop: TProp | undefined = known.get(key);
       if (!prop) {
         prop = { key, offset: keyAt, value: last && many ? { kind: "array", items: [], offset: at, path } : { kind: "object", props: [], offset: at, path } };
         node.props.push(prop);
+        known.set(key, prop);
       }
       let next = prop.value;
       if (next.kind === "array") {
@@ -116,7 +127,9 @@ class Reader {
     this.space(false);
     const holder = keys.length > 1 ? this.open(table, keys.slice(0, -1), keys[0].at, false) : table;
     const { key, at } = keys[keys.length - 1];
-    holder.props.push({ key, offset: at, value: this.value(joinPath(holder.path, key)) });
+    const prop = { key, offset: at, value: this.value(joinPath(holder.path, key)) };
+    holder.props.push(prop);
+    names(holder).set(key, prop);
   }
 
   private value(path: string): TNode {
