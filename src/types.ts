@@ -83,6 +83,8 @@ export interface ModelText {
   loc: Loc;
   /** The value a parameter takes when the model gives none. */
   isDefault?: boolean;
+  /** The text is a parameter's name, long enough to say something. */
+  isName?: boolean;
 }
 
 export type ServerKind =
@@ -114,10 +116,14 @@ export interface ServerDecl {
   texts: ModelText[];
   /** Tools the client runs without asking. */
   autoApprove: Arg[];
+  /** Client switches that approve more than one server. `weak` ones start servers but still ask about tools. */
+  approveAll: (Arg & { weak: boolean })[];
   /** The client trusts every tool of this server. */
   trustAll: Loc | undefined;
   publishes: Publish[];
   mounts: Mount[];
+  /** Where the start command asks for root. */
+  elevated: Loc | undefined;
   /** Container options that remove isolation, such as `--privileged`. */
   isolationOff: Arg[];
   hostNetwork: Loc | undefined;
@@ -132,6 +138,8 @@ export interface ServerDecl {
   unmarkedSecrets: Setting[];
   /** Auth headers that the manifest says are optional. */
   optionalAuth: Setting[];
+  /** The server's own card says it needs no authentication. */
+  declaresNoAuth: Loc | undefined;
 }
 
 export interface Finding {

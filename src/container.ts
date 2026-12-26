@@ -71,13 +71,17 @@ export function readContainerRun(args: Arg[]): ContainerRun | undefined {
     let name = raw;
     let value: string | undefined;
     const eq = raw.indexOf("=");
-    const short = /^-([vpe])(.+)$/.exec(raw);
+    const short = /^-([ditPq]*)([vpewulmh])(.*)$/.exec(raw);
     if (raw.startsWith("--") && eq > 0) {
       name = raw.slice(0, eq);
       value = raw.slice(eq + 1);
     } else if (short) {
-      name = `-${short[1]}`;
-      value = short[2];
+      // `-itp 80:80` is `-i -t -p 80:80`, and `-p80:80` needs no space.
+      if (short[1].includes("P")) readOption(run, "-P", "", loc);
+      name = `-${short[2]}`;
+      value = short[3] !== "" ? short[3] : args[++i]?.value;
+    } else if (/^-[ditPq]+$/.test(raw)) {
+      name = raw.includes("P") ? "-P" : raw;
     } else if (VALUE_OPTIONS.has(raw)) {
       value = args[++i]?.value;
     }
@@ -121,6 +125,13 @@ function readOption(run: ContainerRun, name: string, value: string, loc: Loc): v
       if (p) run.publishes.push(p);
       break;
     }
+    case "-P":
+    case "--publish-all":
+      run.publishes.push({ address: undefined, spec: `${name} (every exposed port)`, loc });
+      break;
+    case "--security-opt":
+      if (isUnconfined(value)) run.isolationOff.push({ value: `--security-opt ${value}`, loc });
+      break;
     case "--network":
     case "--net":
       if (value === "host") run.hostNetwork = loc;
@@ -135,6 +146,10 @@ function readOption(run: ContainerRun, name: string, value: string, loc: Loc): v
       if (value === "host") run.isolationOff.push({ value: "--pid host", loc });
       break;
   }
+}
+
+export function isUnconfined(option: string): boolean {
+  return /^(?:seccomp|apparmor|systempaths)[:=]unconfined$|^label[:=]disable$/i.test(option.trim());
 }
 
 /** `source:target[:options]`, where the source may be a Windows path. Named volumes are skipped. */
@@ -216,8 +231,19 @@ function commandWords(body: string): string[] {
   return unwrapShell(splitCommand(body));
 }
 
+/** Puts spaces around `&&`, `||`, `;` and `|` outside quotes, so `a&&b` is two commands. */
+function spaceOperators(line: string): string {
+  return line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'|&&|\|\||[;|\n]/g, (m) => (m === "\n" ? " ; " : /^[&|;]/.test(m) ? ` ${m} ` : m));
+}
+
 /** `sh -c "server --host 0.0.0.0"` hides the real command in one word. */
 export function unwrapShell(words: string[]): string[] {
-  if (words.length >= 3 && /(?:^|[\\/])(?:ba|z|da|a)?sh$/.test(words[0]) && /^-\w*c$/.test(words[1])) return splitCommand(words[2]);
+  if (/(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i.test(words[0] ?? "")) {
+    const at = words.findIndex((w) => /^[-/]c(?:ommand)?$/i.test(w));
+    const encoded = words.findIndex((w) => /^[-/]e(?:nc?|nco\w*|c)?$/i.test(w));
+    if (at > 0 && words.length > at + 1) return splitCommand(words.slice(at + 1).join(" "));
+    if (encoded > 0 && words[encoded + 1]) return splitCommand(Buffer.from(words[encoded + 1], "base64").toString("utf16le"));
+  }
+  if (words.length >= 3 && /(?:^|[\\/])(?:ba|z|da|a)?sh$/.test(words[0]) && /^-\w*c$/.test(words[1])) return splitCommand(spaceOperators(words[2]));
   return words;
 }

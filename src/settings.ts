@@ -16,7 +16,8 @@ export function applyShellDefaults(value: string): string {
 }
 
 export function makeSetting(name: string, value: string | undefined, origin: Setting["origin"], loc: Loc): Setting {
-  return { key: normalizeKey(name), name, value: value === undefined ? undefined : applyShellDefaults(value), origin, loc };
+  const clean = value === undefined ? undefined : applyShellDefaults(value).replace(/^\s*(["'])(.*)\1\s*$/s, "$2");
+  return { key: normalizeKey(name), name, value: clean, origin, loc };
 }
 
 const ENV_TOKEN = /^([A-Za-z_]\w*)=(.*)$/s;
@@ -63,14 +64,14 @@ export function asBool(s: Setting): boolean | undefined {
 }
 
 const NEGATIVE = new Set(["no", "disable", "disabled", "skip", "omit", "without", "bypass", "ignore", "optout"]);
-const FILLER = new Set(["enable", "enabled", "use", "require", "required", "dangerously", "unsafe", "is", "mode", "check", "checks", "verification", "protection", "validation", "on"]);
+const FILLER = new Set(["enable", "enabled", "use", "require", "required", "dangerously", "unsafe", "is", "insecure", "mode", "check", "checks", "verification", "protection", "validation", "on"]);
 
 /**
  * Whether a setting switches a feature on or off. `subject` is the feature's
  * words; `context` is what else the name may contain. A name with any other
  * word in it is about something else, and gives undefined.
  */
-export function toggle(s: Setting, subject: RegExp, context: RegExp): "on" | "off" | undefined {
+export function toggle(s: Setting, subject: RegExp, context: { test(word: string): boolean }): "on" | "off" | undefined {
   if (!subject.test(s.key)) return undefined;
   const rest = s.key.replace(subject, "_").split("_").filter(Boolean);
   let negative = false;
@@ -83,7 +84,8 @@ export function toggle(s: Setting, subject: RegExp, context: RegExp): "on" | "of
   return b !== negative ? "on" : "off";
 }
 
-const ANY_ADDRESS = /^(?:tcp:\/\/|https?:\/\/)?(?:0\.0\.0\.0|\[?(?:::|0:0:0:0:0:0:0:0|::0)\]?|\*|0|\+)(?::\d+)?(?:\/.*)?$/;
+/** Every spelling of "all interfaces" that common socket libraries accept. */
+const ANY_ADDRESS = /^(?:tcp:\/\/|https?:\/\/|wss?:\/\/)?(?:0+(?:\.0+){0,3}|0x0+|\[?(?:::|(?:0+:){7}0+|::0+|::ffff:0\.0\.0\.0)\]?|\*|\+)(?::\d+)?(?:\/.*)?$/i;
 const LOOPBACK = /^(?:tcp:\/\/|https?:\/\/)?(?:127(?:\.\d+){1,3}|localhost|\[?::1\]?)(?::\d+)?(?:\/.*)?$/i;
 
 export type AddressScope = "any" | "loopback" | "other";
@@ -91,11 +93,14 @@ export type AddressScope = "any" | "loopback" | "other";
 export function addressScope(value: string): AddressScope {
   const v = value.trim();
   if (LOOPBACK.test(v)) return "loopback";
-  if (ANY_ADDRESS.test(v) && !/^\d+$/.test(v.replace(/^0$/, "x"))) return v === "0" ? "other" : "any";
+  if (ANY_ADDRESS.test(v)) return "any";
   // Go style: `:8080` listens on every interface.
   if (/^:\d{2,5}$/.test(v)) return "any";
   return "other";
 }
+
+/** `DB_HOST` is where a server connects to, not where it listens. */
+const CLIENT_HOST = /(?:^|_)(?:db|database|redis|postgres|pg|mysql|mongo|mongodb|kafka|elastic|elasticsearch|opensearch|neo4j|qdrant|chroma|milvus|weaviate|ollama|smtp|imap|mail|ldap|docker|proxy|ssh|remote|target|upstream|backend|cache|queue|broker|rabbitmq|influx|clickhouse|otel|jaeger|statsd)_/;
 
 const LISTEN_KEY =
   /^(?:(?:mcp|fastmcp|server|http|sse|uvicorn|gunicorn|streamable|streamable_http|web|app|listen|bind|transport|proxy|gateway|api|mcp_server|mcp_http|mcp_sse|mcp_proxy|node|nitro|next)_)*(?:host|hostname|bind|listen|address|addr|ip|interface|host_address|bind_address|listen_address|bind_addr|listen_addr|bind_host|listen_host|bind_ip|bind_all)$/;
@@ -105,10 +110,15 @@ export function listenSettings(settings: Setting[]): { setting: Setting; scope: 
   const out: { setting: Setting; scope: AddressScope }[] = [];
   for (const s of settings) {
     if (s.origin === "header" || s.value === undefined) continue;
+    if (/^(?:url|uri|base_url|server_url|endpoint|http_url|b)$/.test(s.key) && /^\W*(?:\w+:\/\/)?(?:0\.0\.0\.0|\[::\])/.test(s.value)) {
+      out.push({ setting: s, scope: "any" });
+      continue;
+    }
     const vendor = /^mcp_(.+)$/.exec(s.key)?.[1] ?? s.key;
     const isListen = LISTEN_KEY.test(s.key) || LISTEN_KEY.test(vendor) || (/^h$/.test(s.key) && /[.:]/.test(s.value));
     // A project prefix (`ACME_MCP_HOST`) is fine as long as the value is one only a listener uses.
-    const prefixed = /(?:^|_)mcp_(?:server_)?(?:host|bind|listen)(?:_\w+)?$|_(?:bind|listen)(?:_(?:host|addr|address|ip))?$/.test(s.key);
+    const own = /_(?:host|hostname)$/.test(s.key) && /^(?:0\.0\.0\.0|\[?::\]?)$/.test(s.value.trim()) && !CLIENT_HOST.test(s.key);
+    const prefixed = own || /(?:^|_)mcp_(?:server_)?(?:host|bind|listen)(?:_\w+)?$|_(?:bind|listen)(?:_(?:host|addr|address|ip))?$/.test(s.key);
     if (!isListen && !prefixed) continue;
     const scope = addressScope(s.value);
     if (scope !== "other" || isListen) out.push({ setting: s, scope });

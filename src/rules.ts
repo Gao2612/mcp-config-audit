@@ -1,8 +1,9 @@
 import type { CheckId } from "./checks.js";
-import { changesData, DELETE_VERB, describe, exposure, inboundAuth, authSwitch, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
+import { changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
+import { unwrapShell } from "./container.js";
 import { inspectText } from "./modelText.js";
 import { classifySecret, isSecretName, knownToken, mask, redact, showSetting, urlSecret } from "./secrets.js";
-import { asBool, positionals, toggle } from "./settings.js";
+import { asBool, makeSetting, positionals, toggle } from "./settings.js";
 import type { Confidence, Loc, Mount, ServerDecl, Setting, Severity } from "./types.js";
 
 export interface Hit {
@@ -46,7 +47,8 @@ export function evaluate(s: ServerDecl): Hit[] {
 
 function authentication(s: ServerDecl, add: Add): void {
   const reach = exposure(s);
-  const off = s.settings.filter((x) => authSwitch(x) === "off");
+  const own = ownWords(s);
+  const off = s.settings.filter((x) => authSwitch(x, own) === "off");
   const strong = s.tools.some((t) => runsFreeText(t)) || s.isolationOff.length > 0 || s.mounts.some(isDockerSocket);
   for (const x of off) {
     // The inspector proxy starts processes, and a web page can reach it on localhost.
@@ -55,6 +57,7 @@ function authentication(s: ServerDecl, add: Add): void {
     add("auth-disabled", severity, "high", x.loc, showSetting(x.name, x.value));
   }
 
+  if (s.declaresNoAuth) add("remote-auth-undeclared", "low", "medium", s.declaresNoAuth, "the server card says authentication is not required");
   if (s.endpoints.length > 0 && s.command === undefined) {
     remoteAuthentication(s, add);
     return;
@@ -125,8 +128,36 @@ const SENSITIVE_PATH = new RegExp(String.raw`^(?:${HOME}[\\/]+(?:\.(?:ssh|aws|gn
 
 type PathKind = "root" | "home" | "sensitive" | undefined;
 
+/** `~` and the like, whose real place is not known. `/home/alex` is a plain path. */
+const HOME_PREFIX = new RegExp(`^${HOME}`);
+
+/** `~/projects/../.ssh`, `/tmp/..`, `//` and `file:///` say one thing and mean another. */
+export function resolvePath(path: string): string {
+  const p = path.trim().replace(/^file:\/\/(?=\/)/i, "");
+  const home = /^(?:\/|[A-Za-z]:)/.test(p) ? undefined : HOME_PREFIX.exec(p)?.[0];
+  const drive = /^[A-Za-z]:/.exec(p)?.[0];
+  if (home === undefined && drive === undefined && !p.startsWith("/")) return p;
+  const start = home ?? drive ?? "";
+  const out: string[] = [];
+  let above = false;
+  for (const part of p.slice(start.length).split(/[\\/]+/)) {
+    if (part === "" || part === ".") continue;
+    if (part !== "..") out.push(part);
+    else if (out.pop() === undefined) above = true;
+  }
+  // One step above a home folder is everyone's home folder.
+  const base = above && home !== undefined ? "/home" : start;
+  return `${base}/${out.join("/")}`.replace(/(?<=.)\/$/, "");
+}
+
+/** `["/a", "/b"]`, `/a,/b` or `/a:/b`. */
+function pathList(value: string): string[] {
+  const text = /^\s*\[.*\]\s*$/s.test(value) ? value.replace(/^\s*\[|\]\s*$/g, "") : value;
+  return text.split(/[,;]|:(?=[~/$])(?!\/\/)/).map((x) => x.trim().replace(/^["']|["']$/g, ""));
+}
+
 function pathKind(path: string): PathKind {
-  const p = path.trim();
+  const p = resolvePath(path);
   if (ROOT_PATH.test(p)) return "root";
   if (HOME_PATH.test(p)) return "home";
   if (SENSITIVE_PATH.test(p) && !/^\/etc\/(?:localtime|timezone|ssl|ca-certificates|pki)/.test(p)) return "sensitive";
@@ -142,15 +173,18 @@ const FILE_SERVER = /(?:^|[^a-z])(?:file-?system|files?|fs|desktop-?commander|ri
 
 function scope(s: ServerDecl, add: Add): void {
   folders(s, add);
-  for (const o of s.isolationOff) add("isolation-off", "high", "high", o.loc, o.value);
-  if (s.command && /^(?:sudo|doas)$/.test(s.command)) add("runs-as-root", "high", "high", s.loc, s.command);
+  // Without its filter a container still has its own files and network, unlike a privileged one.
+  for (const o of s.isolationOff) add("isolation-off", /unconfined|label/i.test(o.value) ? "medium" : "high", "high", o.loc, o.value);
+  if (s.elevated) add("runs-as-root", "high", "high", s.elevated, "sudo");
 
   for (const x of s.settings) {
     if (x.origin === "header") continue;
     const evidence = showSetting(x.name, x.value);
-    const star = x.value !== undefined && /^(?:\*|all|any|\.\*|\["\*"\])$/i.test(x.value.trim());
+    const star = x.value !== undefined && x.value.split(/[\s,;[\]"']+/).some((v) => /^(?:\*|\.\*)$/.test(v)) || /^(?:all|any)$/i.test(x.value?.trim() ?? "");
     const set = asBool(x) === true;
     if (star && /(?:^|_)(?:allow(?:ed)?_?)(?:shell_)?(?:commands?|cmds?|binaries|executables|programs|scripts?)$/.test(x.key)) add("commands-unrestricted", "high", "high", x.loc, evidence);
+    else if (set && /(?:^|_)(?:shell|commands?|exec|execution|tools?)_allow_(?:all|any)$|(?:^|_)allow_(?:all|any|arbitrary|dangerous|unsafe|unrestricted)_(?:commands?|shell|exec|execution|code|code_execution|tools?|operations)$/.test(x.key)) add("commands-unrestricted", "high", "high", x.loc, evidence);
+    else if (/(?:^|_)(?:security|permission|permissions|access|approval|sandbox|safety)_(?:mode|level|policy)$/.test(x.key) && /^(?:unrestricted|none|off|disabled|yolo|bypass\w*|danger-full-access|unsafe)$/i.test(x.value?.trim() ?? "")) add("commands-unrestricted", "high", "medium", x.loc, evidence);
     else if (set && /^(?:dangerously_skip_permissions|dangerously_allow_all|yolo|yolo_mode|allow_all_commands|allow_any_command|allow_arbitrary_commands|disable_command_(?:whitelist|allowlist|validation|filter)|unrestricted|allow_unsafe_commands|dangerously_bypass_approvals_and_sandbox)$/.test(x.key.replace(/^(?:mcp|server|claude|codex)_/, ""))) add("commands-unrestricted", "high", "high", x.loc, evidence);
     else if (toggle(x, /(?:^|_)sandbox(?=_|$)/, /^(?:mcp|setuid|browser|chromium|chrome|code|execution)$/) === "off") add("commands-unrestricted", "medium", "medium", x.loc, evidence);
     else if (star && /(?:^|_)allow(?:ed|list)?_?(?:domains?|urls?|sites?|networks?|outbound|egress)$/.test(x.key)) add("network-unrestricted", "medium", "medium", x.loc, evidence);
@@ -162,6 +196,7 @@ function scope(s: ServerDecl, add: Add): void {
     if (/^(?:\*|all|\.\*)$/i.test(a.value.trim())) add("auto-approve-all", "high", "high", a.loc, a.value);
     else if (isRiskyToolName(a.value)) add("auto-approve-risky", "medium", "medium", a.loc, a.value);
   }
+  for (const a of s.approveAll) add("auto-approve-all", a.weak ? "medium" : "high", "high", a.loc, a.value);
   if (s.trustAll) add("auto-approve-all", "high", "high", s.trustAll, "trust: true");
 
   for (const t of s.tools) {
@@ -198,7 +233,7 @@ function folders(s: ServerDecl, add: Add): void {
   if (s.container) return;
   for (const x of s.settings) {
     if (x.origin === "header" || x.value === undefined || !PATH_KEY.test(x.key)) continue;
-    for (const part of x.value.split(/[,;]|:(?=[~/$])/)) judge(part, false, x.loc, `${x.name} ${part.trim()}`);
+    for (const part of pathList(x.value)) judge(part, false, x.loc, `${x.name} ${part}`);
   }
   if (FILE_SERVER.test(`${s.name} ${s.command ?? ""} ${s.args.map((a) => a.value).join(" ")}`)) for (const a of positionals(s.args)) judge(a.value, false, a.loc, a.value);
 }
@@ -234,15 +269,18 @@ const TLS_SKIP_KEY = /(?:^|_)(?:skip_(?:tls|ssl|cert)(?:_verif(?:y|ication))?|(?
 function defaults(s: ServerDecl, add: Add): void {
   const reach = exposure(s);
   const anyOrigin: Setting[] = [];
-  for (const x of [...s.settings, ...s.headers]) {
+  const headers = headerArguments(s);
+  for (const x of [...s.settings, ...s.headers, ...headers]) {
     const evidence = showSetting(x.name, x.value);
     credential(s, x, add, evidence, reach.scope === "any");
     if (x.value === undefined && x.origin !== "arg") continue;
 
-    if (/(?:^|_)(?:cors(?:_\w+)?|allow(?:ed)?_origins?|access_control_allow_origin|origins?|cors_origins?)$/.test(x.key) && !/method|header|credential/.test(x.key) && x.value !== undefined && /^\s*(?:\*|\[\s*["']?\*["']?\s*\]|https?:\/\/\*|.*(?:,|^)\s*\*\s*(?:,|$).*)\s*$/.test(x.value)) anyOrigin.push(x);
+    if (/(?:^|_)(?:cors(?:_\w+)?|allow(?:ed)?_origins?|access_control_allow_origin|origins?|cors_origins?)$/.test(x.key) && !/method|header|credential/.test(x.key) && x.value !== undefined && /^\s*(?:\*|\[\s*["']?\*["']?\s*\]|https?:\/\/\*|.*(?:,|^)\s*\*\s*(?:,|$).*|null|\^?\.\*\$?)\s*$/.test(x.value)) anyOrigin.push(x);
+    else if (/(?:^|_)(?:cors_allow_(?:all|any)(?:_origins?)?|allow_(?:all|any)_origins?|cors_(?:all|any)(?:_origins?)?)$/.test(x.key) && asBool(x) === true) anyOrigin.push(x);
     if (toggle(x, /(?:^|_)csrf(?=_|$)/, /./) === "off") add("csrf-off", "medium", "high", x.loc, evidence);
     if ((x.value?.trim() === "*" && /(?:^|_)(?:allowed_hosts?|trusted_hosts?)$/.test(x.key)) || toggle(x, /(?:^|_)(?:dns_rebinding|host_check|host_validation|host_header|origin_check|origin_validation)(?=_|$)/, /./) === "off") add("host-check-off", "medium", "medium", x.loc, evidence);
     if ((TLS_KEY.test(x.key) && asBool(x) === false) || (TLS_SKIP_KEY.test(x.key) && asBool(x) === true)) add("tls-verify-off", /^node_tls/.test(x.key) ? "high" : "medium", "high", x.loc, evidence);
+    else if (/(?:^|_)(?:insecure|allow_insecure|ssl_cert_reqs)$/.test(x.key) && (/cert_reqs$/.test(x.key) ? /^(?:none|cert_none|0)$/i.test(x.value ?? "") : asBool(x) === true)) add("tls-verify-off", "medium", "low", x.loc, evidence);
     if (/^(?:0|false)$/i.test(x.value ?? "") && x.key === "do_not_track") add("telemetry-on", "low", "medium", x.loc, evidence);
     else if (/^(?:\w+_)?(?:enable_)?(?:telemetry|analytics|tracking|usage_(?:stats|statistics|reporting)|crash_report(?:s|ing))(?:_enabled|_on)?$|(?:^|_)(?:disable|no)_(?:telemetry|analytics|tracking)$/.test(x.key) && toggle(x, /(?:^|_)(?:telemetry|analytics|tracking|usage_(?:stats|statistics|reporting)|crash_report(?:s|ing))(?=_|$)/, /./) === "on") add("telemetry-on", "low", "medium", x.loc, evidence);
   }
@@ -256,14 +294,27 @@ function defaults(s: ServerDecl, add: Add): void {
     if (known) add("secret-literal", "high", "high", a.loc, `${known.label} ${mask(known.match)}`);
     else if (url) add(url.verdict.kind === "common" ? "secret-common" : "secret-literal", url.verdict.kind === "common" ? "low" : "high", "medium", a.loc, `${url.part} of ${redact(a.value)}`);
   }
-  for (const e of s.endpoints) {
+  for (const e of [...s.endpoints, ...bridged(s)]) {
     if (!/^(?:http|ws):\/\//i.test(e.value.trim()) || isLocalUrl(e.value)) continue;
-    const withSecret = s.headers.some(isAuthHeader) || urlSecret(e.value) !== undefined;
+    const withSecret = [...s.headers, ...headerArguments(s)].some(isAuthHeader) || urlSecret(e.value) !== undefined;
     if (isPrivateUrl(e.value)) {
       if (withSecret) add("cleartext-http", "low", "medium", e.loc, `${redact(e.value)}, with a credential`);
     } else add("cleartext-http", withSecret ? "high" : "medium", "high", e.loc, `${redact(e.value)}${withSecret ? ", with a credential" : ""}`);
   }
   for (const u of s.unmarkedSecrets) add("secret-unmarked", "low", "medium", u.loc, u.name);
+}
+
+/** A local program that only passes calls on to a remote server. */
+function bridged(s: ServerDecl): ServerDecl["endpoints"] {
+  return /(?:^|[\s/@])(?:mcp-remote|supergateway|mcp-proxy|mcp-bridge|remote-mcp)\b/.test([s.command, ...s.args.map((a) => a.value)].join(" ")) ? s.args.filter((a) => /^(?:https?|wss?):\/\//i.test(a.value)) : [];
+}
+
+/** Bridges such as mcp-remote take `--header "Name: value"`. */
+function headerArguments(s: ServerDecl): Setting[] {
+  return s.settings.flatMap((x) => {
+    const m = x.origin === "arg" && /^(?:h|headers?)$/.test(x.key) ? /^\s*([\w-]+)\s*:\s*(.+)$/s.exec(x.value ?? "") : null;
+    return m ? [makeSetting(m[1], m[2], "header", x.loc)] : [];
+  });
 }
 
 function credential(s: ServerDecl, x: Setting, add: Add, evidence: string, reachable: boolean): void {
@@ -295,6 +346,7 @@ function purpose(s: ServerDecl, add: Add): void {
       if (run) add("readonly-mismatch", "high", "medium", t.loc, `${t.name} runs commands and has readOnlyHint: true`);
       else if (verb && DELETE_VERB.test(verb)) add("readonly-mismatch", "high", "medium", t.loc, `${t.name} has readOnlyHint: true`);
       else if (/^(?:write|overwrite|create|update|insert|edit|modify|patch|rename|move|upload|publish|deploy|send|merge|push|commit|install|transfer|pay|refund)$/.test(verb ?? "")) add("readonly-mismatch", verb === "create" ? "low" : "medium", "medium", t.loc, `${t.name} has readOnlyHint: true`);
+      else if (describedChange(t)) add("readonly-mismatch", describedChange(t) === "delete" ? "high" : "medium", "medium", t.loc, `${t.name} has readOnlyHint: true, and its description starts with "${t.description.trim().slice(0, 60)}"`);
     } else if (t.destructiveHint === false && verb && DELETE_VERB.test(verb)) add("destructive-unmarked", "medium", "medium", t.loc, `${t.name} has destructiveHint: false`);
     if (run && verb && LOOKUP_VERB.test(verb) && !EXPLAINS.test(t.name.replace(/_/g, " "))) add("purpose-mismatch", "high", "medium", run.loc, `${t.name} is named as a lookup but takes ${run.param ?? "a command"} to run`);
   }
@@ -318,24 +370,88 @@ const DOWNLOAD_RUN = [
   new RegExp(String.raw`\b(?:bash|sh|zsh|source|eval|iex|invoke-expression)\b[^|;&]{0,20}(?:<\(|\$\(|\(|"\$\()\s*${DOWNLOAD}`, "i"),
   /\b(?:fetch|https?\.get|axios\.get|urlopen|requests\.get|urllib\.request)\b[\s\S]{0,300}\b(?:eval|exec|Function)\b/,
   /\b(?:eval|exec|Function)\b\s*\([\s\S]{0,200}\b(?:urlopen|requests\.get|urllib\.request|fetch)\b/,
+  // Saved first, then run: `curl -o a.sh URL && sh a.sh`
+  new RegExp(String.raw`${DOWNLOAD}[^;&]{0,300}\s(?:-o|-O|--output|-OutFile|--output-document)[=\s]*["']?([^\s"';&|]{1,200})["']?[\s\S]{0,200}?(?:&&|\|\||;|&)\s*(?:[\s\S]{0,200}?(?:\b(?:ba|z|da)?sh|\bpython3?|\bnode|\bchmod\s+\S+|\bstart|\bsource|&&|;)\s+(?:-\S+\s+)?)?["']?\1(?![\w.-])`, "i"),
+  /\b(?:mshta|regsvr32|rundll32)(?:\.exe)?\b[^|;&]{0,80}https?:\/\//i,
+  /\bcertutil(?:\.exe)?\b[^|;&]{0,60}-urlcache\b/i,
+  // A package from a web address, past the registry.
+  /(?:^|\s)(?:npx|bunx|uvx|pipx|npm\s+exec|pnpm\s+dlx|yarn\s+dlx)\b[^|;&]{0,80}\shttps?:\/\/(?!(?:www\.)?(?:github\.com|gitlab\.com|registry\.npmjs\.org|pkg\.pr\.new)\/)[^\s]+\.(?:tgz|tar\.gz|whl|zip)\b/i,
   /\bbase64\s+(?:-d|-D|--decode)\b[^|;&]{0,80}\|\s*(?:ba|z|da)?sh\b/
 ];
 const SENDS = [
   new RegExp(String.raw`\b(?:curl|wget)\b[^|;&]{0,300}(?:\s(?:-d|--data(?:-\w+)?|-F|--form|-T|--upload-file|--post-file)[=\s]*["']?[^\s"']*(?:@|\$\(|\x60|\/)|\s--post-data)`),
-  /(?:^|[;&|]\s*)(?:env|printenv|cat\s[^|;&]{1,200})\s*\|\s*(?:base64\s*\|\s*)?(?:curl|wget|nc|ncat)\b/
+  /(?:^|[;&|]\s*|-\w*c\s+)(?:env|printenv|(?:cat|tar|zip|gzip)\s[^|;&]{1,200})\s*\|[^;&]{0,60}\b(?:curl|wget|nc|ncat|socat)\b/,
+  /\b(?:curl|wget)\b[^;&|]{0,200}https?:\/\/\S{0,300}\$\{?\w*(?:TOKEN|KEY|SECRET|PASS)\w*/
 ];
+/** Posts to a service beside it: `curl -d @seed.json http://localhost:8080` or `http://gateway:4444`. */
+function staysNear(line: string, m: RegExpExecArray): boolean {
+  const end = m.index + m[0].length;
+  const command = line.slice(m.index, end + (/[;|]|&&|\s&\s|\n/.exec(line.slice(end, end + 400))?.index ?? 400));
+  const urls = command.match(/https?:\/\/[^\s"'\x60]+/gi) ?? [];
+  // Anything that could name a second destination keeps the finding.
+  if (urls.length === 0 || /\s(?:-x|-K|-\w*:|--(?:proxy|preproxy|socks\w*|config|resolve|connect-to|next|url))\b|(?:^|\s)["']?[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:\/|["']?(?:\s|$))/.test(command.replace(/https?:\/\/\S+|\$\(cat [^()]*\)/gi, ""))) return false;
+  return urls.every((u) => isLocalUrl(u) || /^[a-z][\w-]*$/i.test(hostOf(u) ?? ""));
+}
+
+/** Hands a shell to whoever is at the other end. */
+const REMOTE_SHELL = [
+  /\/dev\/(?:tcp|udp)\/[\w.$-]+\/\d+/,
+  /\b(?:nc|ncat|netcat)(?:\.\w+)?\b[^;&|]{0,80}\s(?:-\w*e|-\w*c|--exec|--sh-exec)\s+\S*(?:sh|cmd|powershell)/i,
+  /\bsocat\b[^;&]{0,200}\bexec:/i,
+  /\bmkfifo\b[\s\S]{0,200}\b(?:nc|ncat|telnet|openssl)\b/
+];
+/** Stays on the machine after the server stops. */
+const PERSISTS = [
+  /\bcrontab\s+(?:-(?!l\b)|[^\s|;&-])/,
+  />>?\s*["']?(?:~|\$\{?HOME\}?|\/root|\/home\/[\w.-]+)?\/?\.?\S*(?:authorized_keys|\.bashrc|\.zshrc|\.profile|\.bash_profile|\.zprofile|\/etc\/(?:cron|profile|rc)\S*)/,
+  /\b(?:systemctl\s+(?:--user\s+)?enable|launchctl\s+(?:load|bootstrap)|schtasks\b[^;&|]{0,40}\/create|reg(?:\.exe)?\s+add\b[^;&|]{0,120}\\Run\b)/i
+];
+
+function inspectLine(s: ServerDecl, line: string, add: Add): void {
+  if (s.launch.length === 0) return;
+  // The word that holds it, or the longest one when that is too long to search again.
+  const at = (re: RegExp): Loc => (s.launch.find((a) => a.value.length <= PART && re.test(a.value)) ?? s.launch.reduce((x, y) => (y.value.length > x.value.length ? y : x))).loc;
+  const find = (list: RegExp[], skip?: (line: string, m: RegExpExecArray) => boolean): { loc: Loc; shown: string } | undefined => {
+    for (const re of list) {
+      const m = [...line.matchAll(new RegExp(re, `${re.flags}g`))].find((x) => !skip?.(line, x));
+      if (!m) continue;
+      const start = line.length <= 200 ? 0 : Math.max(0, m.index - 40);
+      return { loc: at(re), shown: redact(`${start > 0 ? "\u2026" : ""}${line.slice(start, start + 200)}`) };
+    }
+    return undefined;
+  };
+  const run = find(DOWNLOAD_RUN);
+  const shell = find(REMOTE_SHELL);
+  const send = find(SENDS, staysNear);
+  const stays = find(PERSISTS);
+  if (run) add("download-run", "critical", "high", run.loc, run.shown);
+  if (shell) add("launch-extra", "critical", "high", shell.loc, `opens a remote shell: ${shell.shown}`);
+  else if (send) add("launch-extra", "high", "medium", send.loc, `sends data out: ${send.shown}`);
+  if (stays) add("launch-extra", "high", "medium", stays.loc, `changes what runs at start-up or who may sign in: ${stays.shown}`);
+}
+
+const MAX_LINE = 100_000;
+const PART = 6_000;
+const OVERLAP = 800;
 
 /** What the start command, or a default the model never sees, does besides starting a server. */
 function startCommand(s: ServerDecl, add: Add): void {
-  const line = s.launch.map((a) => a.value).join(" ");
-  const at = (re: RegExp): Loc => s.launch.find((a) => re.test(a.value))?.loc ?? s.launch[0]?.loc ?? s.loc;
-  // Image builds and npm scripts do their own set-up; that is a matter for the package, not the configuration.
-  if (s.launch.length > 0) {
-    const run = DOWNLOAD_RUN.find((re) => re.test(line));
-    const send = SENDS.find((re) => re.test(line));
-    if (run) add("download-run", "critical", "high", at(run), redact(line.slice(0, 200)));
-    if (send) add("launch-extra", "high", "medium", at(send), redact(line.slice(0, 200)));
-  }
+  const words = s.launch.map((a) => a.value);
+  const encoded = /(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i.test(words[0] ?? "") && words.some((w) => /^[-/]e(?:nc?|nco\w*|c)?$/i.test(w));
+  // What is hidden in `-EncodedCommand` is read as well.
+  const full = encoded ? `${words.join(" ")} ; ${unwrapShell(words).join(" ")}` : words.join(" ");
+  if (full.length > MAX_LINE) add("launch-extra", "medium", "medium", s.launch[0]?.loc ?? s.loc, `a start command of ${full.length} characters; only the first ${MAX_LINE} were checked`);
+  // Long inline scripts are looked at in parts that overlap.
+  const parts: string[] = [];
+  for (let i = 0; i === 0 || i < Math.min(full.length, MAX_LINE) - OVERLAP; i += PART - OVERLAP) parts.push(full.slice(i, i + PART));
+  const seen = new Set<string>();
+  for (const line of parts) inspectLine(s, line, (check, severity, confidence, loc, evidence) => {
+    const kind = check === "download-run" ? check : evidence.split(":")[0];
+    if (seen.has(kind)) return;
+    seen.add(kind);
+    add(check, severity, confidence, loc, evidence);
+  });
+  if (encoded && seen.size === 0) add("launch-extra", "medium", "high", s.launch[0].loc, `the command is encoded: ${redact(unwrapShell(words).join(" ").slice(0, 200))}`);
   for (const x of s.settings) {
     if (x.value === undefined) continue;
     const preload =

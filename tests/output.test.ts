@@ -58,6 +58,13 @@ test("hints do not lower the score, and --min-severity does not raise it", () =>
   assert.equal(JSON.parse(run(dir, "--format", "json", "--min-severity", "critical").stdout).summary.score, 80);
 });
 
+test("a long report survives a slow reader", { skip: process.platform === "win32" }, () => {
+  const servers = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`s${i}`, { command: "x", autoApprove: ["*"] }]));
+  const dir = project({ "mcp.json": { mcpServers: servers } });
+  const r = spawnSync("bash", ["-c", `"${process.execPath}" "${cli}" "${dir}" --format json | (sleep 0.5; cat)`], { encoding: "utf8", maxBuffer: 1e8 });
+  assert.equal(JSON.parse(r.stdout).findings.length, 2000);
+});
+
 test("the version is the same everywhere", () => {
   const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
   assert.equal(run("--version").stdout.trim(), pkg.version);

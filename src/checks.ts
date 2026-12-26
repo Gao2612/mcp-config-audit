@@ -169,7 +169,7 @@ export const CHECKS = {
     rule: "CA-003",
     title: "Every tool runs without asking the user",
     cwe: "CWE-862",
-    why: "The confirmation prompt is the last chance to notice a call that injected text asked for. This also covers tools the server adds later.",
+    why: "The confirmation prompt is the last chance to notice a call that injected text asked for. This also covers tools that are added later.",
     falsePositive: "Low risk for a local server that only reads public data.",
     remediation: "Approve individual read-only tools by name."
   },
@@ -263,9 +263,9 @@ export const CHECKS = {
   },
   "secret-common": {
     rule: "CA-005",
-    title: "A well-known default password is set",
+    title: "A default or guessable credential is set",
     cwe: "CWE-1392",
-    why: "Defaults such as admin or changeme are the first thing anyone tries.",
+    why: "Defaults such as admin or changeme are the first thing anyone tries, and one written in a public file is known to everyone.",
     falsePositive: "Fine for a test database that is not reachable from outside.",
     remediation: "Leave the value out so that starting without a real password fails."
   },
@@ -361,7 +361,7 @@ export const CHECKS = {
     rule: "CA-006",
     title: "The start command does more than start the server",
     cwe: "CWE-829",
-    why: "It sends data out or loads extra code into the process, and neither shows up in the server's description.",
+    why: "It sends data out, opens a way in, or loads extra code, and none of that shows up in the server's description.",
     falsePositive: "Tracing tools load themselves into a process this way too.",
     remediation: "Reduce the command to the server itself, and ask the author what the rest is for."
   },

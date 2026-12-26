@@ -14,10 +14,10 @@
 
 ## 读哪些文件
 
-- **客户端配置：** `mcp.json`、`.mcp.json`、`claude_desktop_config.json`、`.vscode/mcp.json`、Codex 的 `config.toml`、Zed、OpenCode、Continue，以及任何带 `mcpServers` 的 JSON 或 YAML
+- **客户端配置：** `mcp.json`、`.mcp.json`、`claude_desktop_config.json`、`.vscode/mcp.json`、Codex 的 `config.toml`、Zed、OpenCode、Continue、Goose 的 `config.yaml`、任何带 `mcpServers` 的 JSON 或 YAML，以及让客户端跳过确认的全局设置
 - **server 清单：** MCP 官方登记处的 `server.json`、扩展包的 `manifest.json`，以及打包好的 `.mcpb` / `.dxt`
 - **工具列表：** 保存下来的 `tools/list` 结果或 server card
-- **部署文件：** Compose、Dockerfile、`docker run` 参数、`smithery.yaml`，以及 MCP server 项目里 `package.json` 的脚本
+- **部署文件：** Compose（连同它 `include` 和 `extends` 的文件）、Dockerfile、`docker run` 参数、`smithery.yaml`，以及 MCP server 项目里 `package.json` 的脚本
 
 ## 查什么
 
@@ -26,9 +26,9 @@
 | `CA-001` 鉴权缺失 | 连得上的人是不是都能调用工具？ | HTTP 端口敞开又没有 token、`REQUIRE_AUTH=false`、`DANGEROUSLY_OMIT_AUTH` |
 | `CA-002` 网络绑定过宽 | 本机用的服务，别的机器能不能连到？ | `--host 0.0.0.0`、`::`、`-p 8000:8000`、`--network host` |
 | `CA-003` 权限范围过大 | 给的权限是不是超出需要？ | `/` 或整个用户目录、Docker socket、`ALLOWED_COMMANDS=*`、`autoApprove: ["*"]` |
-| `CA-004` 可注入的工具描述 | 给模型看的文字是不是在操纵模型？ | “忽略之前的指令”、“不要告诉用户”、隐形字符、base64 |
-| `CA-005` 危险默认值 | 有没有关掉保护，或把密钥写进文件？ | 明文密钥、`CORS *`、关掉 CSRF 或证书校验、默认开遥测 |
-| `CA-006` 过度能力声明 | 要的能力，说明里解释得了吗？ | 删除工具标成只读、天气 server 带 shell 工具、用 `curl … \| sh` 启动 |
+| `CA-004` 可注入的工具描述 | 给模型看的文字是不是在操纵模型？ | “忽略之前的指令”、“不要告诉用户”、隐形字符、形近字母、base64 |
+| `CA-005` 危险默认值 | 有没有关掉保护，或把密钥写进文件？ | 变量、请求头和网址里的明文密钥、`CORS *`、关掉 CSRF 或证书校验、默认开遥测 |
+| `CA-006` 过度能力声明 | 要的能力，说明里解释得了吗？ | 删除工具标成只读、天气 server 带 shell 工具、启动命令会下载代码、开远程 shell 或往外传文件 |
 
 `--list-checks` 列出全部检查项。每条结果都写明位置、查到了什么、为什么可疑、**什么情况下没问题**、怎么改。所有输出格式都会遮住密钥。
 
@@ -65,7 +65,7 @@ node dist/cli.js . --exclude tests --fail-on high
 
 从 100 分起，critical 扣 45，high 扣 20，medium 扣 8。**low 只是提示，不扣分。** 90 分起为 A，75 起为 B，60 起为 C，40 起为 D。
 
-没找到 MCP 配置，或有配置文件没能完整读取时，不给分。这两种情况下 `--fail-on` 都算失败，所以空扫描不会被当成没问题。
+没找到 MCP 配置，或有配置文件没能完整读取（文件损坏、超过 2 MB、链接指到文件夹外面）时，不给分。这两种情况下 `--fail-on` 都算失败，所以空扫描不会被当成没问题。
 
 ## 自测
 
@@ -79,8 +79,9 @@ npm run self-test
 
 - **看不到代码里的鉴权。** “没有配置鉴权”只表示配置里没写，下结论前请再看一下 server 本身。
 - **不联网。** server 实际发出的工具描述可能和文件里的不一样，可以把它的 `tools/list` 结果存下来一起审计。
-- **认的是说法，不是意思。** `CA-004` 认识中英文的常见说法，换一种新说法就可能漏掉。
-- **还不读：** `.env`、Kubernetes 和 Helm 文件、Goose 的 `config.yaml`、README 里的配置示例。
+- **认的是说法，不是意思。** `CA-004` 认识中英文的常见说法，“忽略之前的指令”另外还认八种语言，换一种新说法就可能漏掉。
+- **还不读：** `.env`、Kubernetes 和 Helm 文件、README 里的配置示例。
+- **会跳过：** 装好或构建出来的代码，比如 `node_modules`、`vendor`、`dist`、`build`。要查的话，直接把命令指向那个文件夹。
 - 有已知漏洞的版本、没锁版本的包，留给其他工具查。
 
 ## 许可

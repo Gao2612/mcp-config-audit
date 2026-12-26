@@ -51,12 +51,73 @@ test("byte order marks and UTF-16 are read", () => {
   assert.deepEqual(checks(auditFiles({ "mcp.json": Buffer.from(`\ufeff${text}`, "utf16le") })), ["auto-approve-all:high"]);
 });
 
-test("links are not followed", () => {
+test("links to other places are not followed", () => {
   const outside = project(mcp(open));
   const dir = project({ "a.txt": "" });
   fs.symlinkSync(path.join(outside, "mcp.json"), path.join(dir, "mcp.json"));
   fs.symlinkSync(outside, path.join(dir, "sub"));
   assert.equal(audit({ target: dir }).summary.files, 0);
+});
+
+test("a link cannot hide a configuration", () => {
+  const bad = { mcpServers: { s: open } };
+  const dir = project({ "cfg/data.bin": bad, "node_modules/a/mcp.json": bad, "mcp.json": { mcpServers: { ok: { command: "node" } } } });
+  fs.symlinkSync("cfg/data.bin", path.join(dir, ".mcp.json"));
+  fs.symlinkSync("node_modules/a", path.join(dir, ".cursor"));
+  fs.symlinkSync("mcp.json", path.join(dir, "same.mcp.json"));
+  const r = audit({ target: dir });
+  assert.deepEqual(r.findings.map((f) => f.file), [".cursor/mcp.json", ".mcp.json"]);
+  assert.equal(r.summary.files, 3);
+  assert.equal(r.unread.length, 0);
+
+  // A link that leaves the folder, or goes nowhere, means no grade. One to something else does not matter.
+  for (const to of [path.join(project(mcp(open)), "mcp.json"), "gone.json", ".mcp.json"]) {
+    const d = project({ "mcp.json": { mcpServers: { ok: { command: "node" } } } });
+    fs.symlinkSync(to, path.join(d, ".mcp.json"));
+    assert.equal(audit({ target: d }).summary.score, null, to);
+  }
+  const d = project({ "mcp.json": { mcpServers: { ok: { command: "node" } } } });
+  fs.symlinkSync("/nowhere/x.json", path.join(d, "data.json"));
+  fs.symlinkSync(".", path.join(d, "loop"));
+  fs.symlinkSync("..", path.join(d, ".vscode"));
+  assert.equal(audit({ target: d }).unread.length, 1);
+});
+
+test("padding and escaped keys do not hide a configuration", () => {
+  const ok = { "mcp.json": { mcpServers: { ok: { command: "node" } } } };
+  const bad = JSON.stringify({ mcpServers: { s: open } });
+  const pad = " ".repeat(2 * 1024 * 1024);
+  for (const [name, text] of Object.entries({
+    ".vscode/settings.json": bad + pad,
+    "docker-compose.yml": `services:\n  mcp:\n    image: a\n${pad}`,
+    Dockerfile: `FROM mcp\n${pad}`
+  })) assert.equal(auditFiles({ ...ok, [name]: text }).summary.score, null, name);
+  for (const [name, text] of Object.entries({
+    "openapi.json": `{"servers": [], "x": "${pad}"}`,
+    "docker-compose.yml": `services:\n  web:\n    image: a\n${pad}`
+  })) assert.equal(auditFiles({ ...ok, [name]: text }).summary.score, 100, name);
+
+  for (const [name, text] of Object.entries({
+    ".gemini/settings.json": bad.replace("mcpServers", "mcp\\u0053ervers"),
+    "a.yaml": bad.replace("mcpServers", "mcp\\x53ervers"),
+    ".codex/config.toml": '["mcp\\u005fservers".s]\ncommand = "x"\nautoApprove = ["*"]\n'
+  })) assert.deepEqual(checks(auditFiles({ [name]: text })), ["auto-approve-all:high"], name);
+});
+
+test("a Compose file is read together with the files it is put together from", () => {
+  const at = (r: ReturnType<typeof auditFiles>): string[] => r.findings.map((f) => `${f.file} ${f.check}:${f.severity}`).sort();
+  const base = "services:\n  base:\n    image: a\n    privileged: true\n    ports: ['127.0.0.1:1:1']\n  other:\n    image: b\n    privileged: true\n";
+  // Only the service that is extended belongs to the server.
+  assert.deepEqual(at(auditFiles({ "compose.yml": "services:\n  mcp:\n    image: a\n    extends: { file: ops/base.txt, service: base }\n", "ops/base.txt": base })), ["ops/base.txt isolation-off:high", "ops/base.txt no-auth-network:low"]);
+  assert.deepEqual(at(auditFiles({ "compose.yml": `${base}  mcp:\n    extends: { service: base }\n` })), ["compose.yml isolation-off:high", "compose.yml no-auth-network:low"]);
+  // What the service sets itself wins.
+  assert.deepEqual(at(auditFiles({ "compose.yml": `${base}  mcp:\n    extends: { service: base }\n    privileged: false\n    environment: { MCP_AUTH_TOKEN: "\${T}" }\n` })), []);
+  const part = "services:\n  mcp:\n    image: a\n    privileged: true\n  web:\n    image: b\n    privileged: true\n";
+  for (const include of ["[ops/part.txt]", "[{ path: [ops/part.txt] }]"]) assert.deepEqual(at(auditFiles({ "compose.yml": `include: ${include}\n`, "ops/part.txt": part })), ["ops/part.txt isolation-off:high"]);
+  // Files that point at each other end.
+  assert.equal(at(auditFiles({ "compose.yml": "include: [b.txt]\nservices:\n  mcp:\n    image: a\n    extends: { service: mcp }\n", "b.txt": "include: [compose.yml, b.txt]\n" })).length, 0);
+  for (const file of ["gone.yml", "../x.yml", "https://example.com/c.yml"]) assert.equal(auditFiles({ "compose.yml": `include: ['${file}']\nservices:\n  mcp:\n    image: a\n` }).summary.score, null, file);
+  assert.equal(auditFiles({ ...mcp({ command: "x" }), "compose.yml": "include: [gone.yml]\nservices:\n  web:\n    image: a\n" }).summary.score, 100);
 });
 
 test("deep nesting, alias bombs and oversized files are reported, not fatal", () => {
@@ -136,4 +197,28 @@ test("a packed bundle is read without unpacking it", () => {
   assert.match(auditFiles({ "b.mcpb": Buffer.from("no zip") }).unread[0].reason, /not a zip/);
   const huge = zip([["manifest.json", Buffer.alloc(5 * 1024 * 1024, 32)]]);
   assert.match(auditFiles({ "b.mcpb": huge }).unread[0].reason, /could not be read/);
+});
+
+test("one file made to break the audit does not hide the others", () => {
+  const many = Array.from({ length: 150_000 }, (_, i) => `--a${i}`);
+  const r = auditFiles({ "a/mcp.json": JSON.stringify({ mcpServers: { s: { command: "x", args: many } } }), "b/mcp.json": { mcpServers: { s: open } } });
+  assert.deepEqual(checks(r), ["auto-approve-all:high", "launch-extra:medium"]);
+});
+
+test("large files are read in reasonable time", () => {
+  const files: Record<string, string> = {
+    "config.toml": `[mcp_servers.x]\ncommand = 'x'\n${Array.from({ length: 60_000 }, (_, i) => `[a.b${i}]\nc = 1\n`).join("")}`,
+    "Dockerfile.mcp": `FROM a\nENV ${"A=0.0.0.0 \\\n".repeat(100_000)}`,
+    "mcp.json": JSON.stringify({ mcpServers: { s: { command: "sh", args: ["-c", "curl a -o b && ".repeat(100_000)] } } })
+  };
+  for (const [name, content] of Object.entries(files)) {
+    const start = Date.now();
+    auditFiles({ [name]: content });
+    assert.ok(Date.now() - start < 15_000, `${name} took ${Date.now() - start} ms`);
+  }
+});
+
+test("UTF-16 in either byte order", () => {
+  const big = Buffer.from(`\ufeff${JSON.stringify({ mcpServers: { s: open } })}`, "utf16le").swap16();
+  assert.deepEqual(checks(auditFiles({ "mcp.json": big })), ["auto-approve-all:high"]);
 });
