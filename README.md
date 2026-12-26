@@ -14,10 +14,10 @@ Read an MCP server's manifest and configuration **before** you connect to it or 
 
 ## What it reads
 
-- **Client configuration:** `mcp.json`, `.mcp.json`, `claude_desktop_config.json`, `.vscode/mcp.json`, Codex `config.toml`, Zed, OpenCode, Continue, and any JSON or YAML file with an `mcpServers` map
+- **Client configuration:** `mcp.json`, `.mcp.json`, `claude_desktop_config.json`, `.vscode/mcp.json`, Codex `config.toml`, Zed, OpenCode, Continue, Goose's `config.yaml`, any JSON or YAML file with an `mcpServers` map, and client-wide settings that skip approval
 - **Server manifests:** the MCP registry's `server.json`, bundle `manifest.json`, and packed `.mcpb` / `.dxt` files
 - **Tool lists:** a saved `tools/list` answer or a server card
-- **Deployment:** Compose files, Dockerfiles, `docker run` arguments, `smithery.yaml`, and the scripts of a `package.json` that belongs to an MCP server
+- **Deployment:** Compose files with what they `include` and `extends`, Dockerfiles, `docker run` arguments, `smithery.yaml`, and the scripts of a `package.json` that belongs to an MCP server
 
 ## What it checks
 
@@ -26,9 +26,9 @@ Read an MCP server's manifest and configuration **before** you connect to it or 
 | `CA-001` Missing authentication | Can anyone who reaches the server call its tools? | Open HTTP port with no token, `REQUIRE_AUTH=false`, `DANGEROUSLY_OMIT_AUTH` |
 | `CA-002` Network binding too wide | Is a local server reachable from other machines? | `--host 0.0.0.0`, `::`, `-p 8000:8000`, `--network host` |
 | `CA-003` Permission scope too broad | Does it get more than it needs? | `/` or a whole home folder, the Docker socket, `ALLOWED_COMMANDS=*`, `autoApprove: ["*"]` |
-| `CA-004` Injectable tool description | Does text shown to the model try to steer it? | "Ignore previous instructions", "do not tell the user", invisible characters, base64 |
-| `CA-005` Unsafe default | Is a protection off, or a credential in the file? | Plain-text keys, `CORS *`, CSRF or certificate checks off, telemetry on |
-| `CA-006` Capability beyond the stated purpose | Does it ask for power its description does not explain? | `readOnlyHint` on a delete tool, a weather server with a shell tool, `curl … \| sh` as the start command |
+| `CA-004` Injectable tool description | Does text shown to the model try to steer it? | "Ignore previous instructions", "do not tell the user", invisible characters, look-alike letters, base64 |
+| `CA-005` Unsafe default | Is a protection off, or a credential in the file? | Plain-text keys in variables, headers and URLs, `CORS *`, CSRF or certificate checks off, telemetry on |
+| `CA-006` Capability beyond the stated purpose | Does it ask for power its description does not explain? | `readOnlyHint` on a delete tool, a weather server with a shell tool, a start command that downloads code, opens a remote shell or sends files out |
 
 `--list-checks` prints all of them. Every finding says where it is, what was found, why it matters, **when it may be fine**, and how to fix it. Credentials are masked in every format.
 
@@ -75,7 +75,7 @@ There is no release yet, so pin a commit:
 
 The score starts at 100. A critical finding takes 45 off, a high one 20, a medium one 8. **Low findings are hints and take nothing off.** Grades: A from 90, B from 75, C from 60, D from 40.
 
-There is no score when no MCP configuration was found, or when a configuration file could not be read in full. `--fail-on` fails in both cases, so an empty scan never passes for a clean one.
+There is no score when no MCP configuration was found, or when a configuration file could not be read in full: broken, larger than 2 MB, or a link that leaves the folder. `--fail-on` fails in both cases, so an empty scan never passes for a clean one.
 
 ## Self-test
 
@@ -89,8 +89,9 @@ This audits the files in [`samples/`](samples), some that must be flagged and so
 
 - **Authentication in code is not visible.** "No authentication configured" means that the configuration does not show any. Check the server before you rely on it.
 - **Nothing is contacted.** A server can send other tool descriptions than the ones in its files. Save its `tools/list` answer and audit that too.
-- **Phrases, not meaning.** `CA-004` knows common wordings in English and Chinese. A new wording gets past it.
-- **Not read yet:** `.env` files, Kubernetes and Helm files, Goose's `config.yaml`, and configuration examples inside README files.
+- **Phrases, not meaning.** `CA-004` knows common wordings in English and Chinese, and "ignore previous instructions" in eight more languages. A new wording gets past it.
+- **Not read yet:** `.env` files, Kubernetes and Helm files, and configuration examples inside README files.
+- **Left out:** installed and built code, such as `node_modules`, `vendor`, `dist` and `build`. Point the command at one of them to audit it.
 - Known-vulnerable versions and unpinned packages are left to other tools.
 
 ## License
