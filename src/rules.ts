@@ -126,8 +126,36 @@ const SENSITIVE_PATH = new RegExp(String.raw`^(?:${HOME}[\\/]+(?:\.(?:ssh|aws|gn
 
 type PathKind = "root" | "home" | "sensitive" | undefined;
 
+/** `~` and the like, whose real place is not known. `/home/alex` is a plain path. */
+const HOME_PREFIX = new RegExp(`^${HOME}`);
+
+/** `~/projects/../.ssh`, `/tmp/..`, `//` and `file:///` say one thing and mean another. */
+export function resolvePath(path: string): string {
+  const p = path.trim().replace(/^file:\/\/(?=\/)/i, "");
+  const home = /^(?:\/|[A-Za-z]:)/.test(p) ? undefined : HOME_PREFIX.exec(p)?.[0];
+  const drive = /^[A-Za-z]:/.exec(p)?.[0];
+  if (home === undefined && drive === undefined && !p.startsWith("/")) return p;
+  const start = home ?? drive ?? "";
+  const out: string[] = [];
+  let above = false;
+  for (const part of p.slice(start.length).split(/[\\/]+/)) {
+    if (part === "" || part === ".") continue;
+    if (part !== "..") out.push(part);
+    else if (out.pop() === undefined) above = true;
+  }
+  // One step above a home folder is everyone's home folder.
+  const base = above && home !== undefined ? "/home" : start;
+  return `${base}/${out.join("/")}`.replace(/(?<=.)\/$/, "");
+}
+
+/** `["/a", "/b"]`, `/a,/b` or `/a:/b`. */
+function pathList(value: string): string[] {
+  const text = /^\s*\[.*\]\s*$/s.test(value) ? value.replace(/^\s*\[|\]\s*$/g, "") : value;
+  return text.split(/[,;]|:(?=[~/$])(?!\/\/)/).map((x) => x.trim().replace(/^["']|["']$/g, ""));
+}
+
 function pathKind(path: string): PathKind {
-  const p = path.trim();
+  const p = resolvePath(path);
   if (ROOT_PATH.test(p)) return "root";
   if (HOME_PATH.test(p)) return "home";
   if (SENSITIVE_PATH.test(p) && !/^\/etc\/(?:localtime|timezone|ssl|ca-certificates|pki)/.test(p)) return "sensitive";
@@ -150,9 +178,11 @@ function scope(s: ServerDecl, add: Add): void {
   for (const x of s.settings) {
     if (x.origin === "header") continue;
     const evidence = showSetting(x.name, x.value);
-    const star = x.value !== undefined && /^(?:\*|all|any|\.\*|\["\*"\])$/i.test(x.value.trim());
+    const star = x.value !== undefined && x.value.split(/[\s,;[\]"']+/).some((v) => /^(?:\*|\.\*)$/.test(v)) || /^(?:all|any)$/i.test(x.value?.trim() ?? "");
     const set = asBool(x) === true;
     if (star && /(?:^|_)(?:allow(?:ed)?_?)(?:shell_)?(?:commands?|cmds?|binaries|executables|programs|scripts?)$/.test(x.key)) add("commands-unrestricted", "high", "high", x.loc, evidence);
+    else if (set && /(?:^|_)(?:shell|commands?|exec|execution|tools?)_allow_(?:all|any)$|(?:^|_)allow_(?:all|any|arbitrary|dangerous|unsafe|unrestricted)_(?:commands?|shell|exec|execution|code|code_execution|tools?|operations)$/.test(x.key)) add("commands-unrestricted", "high", "high", x.loc, evidence);
+    else if (/(?:^|_)(?:security|permission|permissions|access|approval|sandbox|safety)_(?:mode|level|policy)$/.test(x.key) && /^(?:unrestricted|none|off|disabled|yolo|bypass\w*|danger-full-access|unsafe)$/i.test(x.value?.trim() ?? "")) add("commands-unrestricted", "high", "medium", x.loc, evidence);
     else if (set && /^(?:dangerously_skip_permissions|dangerously_allow_all|yolo|yolo_mode|allow_all_commands|allow_any_command|allow_arbitrary_commands|disable_command_(?:whitelist|allowlist|validation|filter)|unrestricted|allow_unsafe_commands|dangerously_bypass_approvals_and_sandbox)$/.test(x.key.replace(/^(?:mcp|server|claude|codex)_/, ""))) add("commands-unrestricted", "high", "high", x.loc, evidence);
     else if (toggle(x, /(?:^|_)sandbox(?=_|$)/, /^(?:mcp|setuid|browser|chromium|chrome|code|execution)$/) === "off") add("commands-unrestricted", "medium", "medium", x.loc, evidence);
     else if (star && /(?:^|_)allow(?:ed|list)?_?(?:domains?|urls?|sites?|networks?|outbound|egress)$/.test(x.key)) add("network-unrestricted", "medium", "medium", x.loc, evidence);
@@ -164,6 +194,7 @@ function scope(s: ServerDecl, add: Add): void {
     if (/^(?:\*|all|\.\*)$/i.test(a.value.trim())) add("auto-approve-all", "high", "high", a.loc, a.value);
     else if (isRiskyToolName(a.value)) add("auto-approve-risky", "medium", "medium", a.loc, a.value);
   }
+  for (const a of s.approveAll) add("auto-approve-all", a.weak ? "medium" : "high", "high", a.loc, a.value);
   if (s.trustAll) add("auto-approve-all", "high", "high", s.trustAll, "trust: true");
 
   for (const t of s.tools) {
@@ -200,7 +231,7 @@ function folders(s: ServerDecl, add: Add): void {
   if (s.container) return;
   for (const x of s.settings) {
     if (x.origin === "header" || x.value === undefined || !PATH_KEY.test(x.key)) continue;
-    for (const part of x.value.split(/[,;]|:(?=[~/$])/)) judge(part, false, x.loc, `${x.name} ${part.trim()}`);
+    for (const part of pathList(x.value)) judge(part, false, x.loc, `${x.name} ${part}`);
   }
   if (FILE_SERVER.test(`${s.name} ${s.command ?? ""} ${s.args.map((a) => a.value).join(" ")}`)) for (const a of positionals(s.args)) judge(a.value, false, a.loc, a.value);
 }

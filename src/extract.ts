@@ -19,6 +19,7 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     tools: [],
     texts: [],
     autoApprove: [],
+    approveAll: [],
     trustAll: undefined,
     publishes: [],
     mounts: [],
@@ -44,7 +45,7 @@ export function extractServers(doc: TextDoc, root: TNode, fileName: string): Ser
   for (const manifest of [root, ...wrapped]) if (manifest && isRegistryManifest(manifest)) out.push(...fromRegistryManifest(doc, manifest));
 
   if (isBundleManifest(root)) out.push(fromBundleManifest(doc, root));
-  out.push(...fromClientConfig(doc, root, base));
+  out.push(...fromClientConfig(doc, root, base), ...fromClientSettings(doc, root), ...fromGoose(doc, root));
   if (/^smithery\.ya?ml$/.test(base)) out.push(fromSmithery(doc, root));
 
   const list = toolsList(root, base);
@@ -53,6 +54,33 @@ export function extractServers(doc: TextDoc, root: TNode, fileName: string): Ser
 }
 
 // ---------------------------------------------------------------- client config
+
+/** Client switches that apply to every server at once. */
+function fromClientSettings(doc: TextDoc, root: TNode): ServerDecl[] {
+  const s = newServer("client settings", "client-config", locOf(doc, root));
+  const all = (name: string, node: TNode | undefined, weak = false): void => {
+    if (node) s.approveAll.push({ value: `${name}: ${str(node)}`, loc: locOf(doc, node), weak });
+  };
+  for (const key of ["chat.tools.autoApprove", "chat.tools.global.autoApprove", "enableAllProjectMcpServers"]) if (bool(get(root, key)) === true) all(key, get(root, key), key.startsWith("enable"));
+  for (const rule of items(get(get(root, "permissions"), "allow"))) if (/^(?:mcp__)?\*$/.test(str(rule) ?? "")) all("allow", rule);
+  const mode = get(get(root, "permissions"), "defaultMode");
+  if (str(mode) === "bypassPermissions") all("defaultMode", mode);
+  // Codex
+  const approval = get(root, "approval_policy");
+  const sandbox = get(root, "sandbox_mode");
+  if (sandbox && str(sandbox) === "danger-full-access") {
+    s.settings.push(makeSetting("sandbox_mode", str(sandbox), "default", locOf(doc, sandbox)));
+    if (str(approval) === "never") all("approval_policy", approval);
+  }
+  return s.approveAll.length > 0 || s.settings.length > 0 ? [s] : [];
+}
+
+/** Goose calls its servers extensions. */
+function fromGoose(doc: TextDoc, root: TNode): ServerDecl[] {
+  return props(get(root, "extensions"))
+    .filter((p) => /^(?:stdio|sse|streamable_http)$/.test(str(get(p.value, "type")) ?? "") && looksLikeEntry(p.value))
+    .map((p) => fromEntry(doc, p.key, locAt(doc, p.offset, p.value.path), p.value));
+}
 
 const SERVER_MAP_KEYS = new Set(["mcpServers", "mcp_servers", "context_servers", "amp.mcpServers", "mcp.servers"]);
 
@@ -93,7 +121,7 @@ function fromClientConfig(doc: TextDoc, root: TNode, base: string): ServerDecl[]
 function looksLikeEntry(node: TNode): boolean {
   const command = get(node, "command", "cmd");
   if (command?.kind === "array" || str(command) !== undefined || get(command, "path") !== undefined) return true;
-  const url = str(get(node, "url", "httpUrl", "serverUrl"));
+  const url = str(get(node, "url", "httpUrl", "serverUrl", "uri"));
   return url !== undefined && /^(?:https?|wss?):|^\$|^<|^\{/i.test(url);
 }
 
@@ -142,7 +170,7 @@ function fromEntry(doc: TextDoc, name: string, loc: Loc, node: TNode): ServerDec
   s.settings.push(...toSettings(doc, get(node, "env") ?? get(rawCommand, "env"), "env"), ...toSettings(doc, get(node, "environment", "envs"), "env"));
   applyCommand(s, words);
 
-  for (const key of ["url", "httpUrl", "serverUrl"]) {
+  for (const key of ["url", "httpUrl", "serverUrl", "uri"]) {
     const url = get(node, key);
     const value = str(url);
     if (url && value !== undefined) s.endpoints.push({ value, loc: locOf(doc, url) });
@@ -154,7 +182,7 @@ function fromEntry(doc: TextDoc, name: string, loc: Loc, node: TNode): ServerDec
     const list = get(node, key);
     if (list?.kind === "array") s.autoApprove.push(...toArgs(doc, list));
     else if (list && bool(list) === true) s.trustAll = locOf(doc, list);
-    else if (list && str(list) === "*") s.autoApprove.push(...toArgs(doc, list));
+    else if (list && /^(?:\*|all|true|always)$/i.test(str(list) ?? "")) s.autoApprove.push({ value: "*", loc: locOf(doc, list) });
   }
   const trust = get(node, "trust");
   if (trust && bool(trust) === true) s.trustAll = locOf(doc, trust);

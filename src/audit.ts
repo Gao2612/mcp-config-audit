@@ -22,8 +22,8 @@ const MAX_BUNDLE_BYTES = 200 * 1024 * 1024;
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", "target", "vendor", ".venv", "venv", "__pycache__", ".next", "coverage", "site-packages", ".tox"]);
 const SKIP_JSON = /^(?:package-lock|npm-shrinkwrap|tsconfig[\w.-]*|composer\.lock|renovate|\.eslintrc|\.prettierrc|turbo|lerna|angular|nx)\.json$|\.tsbuildinfo$/i;
 /** A file without any of these words cannot hold what the extractors look for. */
-const JSON_HINT = /mcpServers|mcp_servers|context_servers|modelcontextprotocol|manifest_version|dxt_version|inputSchema|input_schema|readOnlyHint|"mcp"|"servers"|registryType|registry_type|serverInfo/;
-const YAML_HINT = /mcpServers|mcp_servers|context_servers/;
+const JSON_HINT = /mcpServers|mcp_servers|context_servers|modelcontextprotocol|manifest_version|dxt_version|inputSchema|input_schema|readOnlyHint|"mcp"|"servers"|registryType|registry_type|serverInfo|chat\.tools\.|enableAllProjectMcpServers|bypassPermissions|mcp__/;
+const YAML_HINT = /mcpServers|mcp_servers|context_servers|^extensions:\s*$/m;
 const MCP_NAME = /mcp|claude_desktop_config|^server\.json$|^manifest\.json$/i;
 
 const WEIGHT: Record<Severity, number> = { critical: 45, high: 20, medium: 8, low: 0 };
@@ -202,7 +202,7 @@ function readFile(file: string, rel: string, single: boolean, projects: ProjectI
   }
 
   if (/\.toml$/i.test(name)) {
-    if (!/\b(?:mcp_servers|mcpServers)\b/.test(text)) return [];
+    if (!/\b(?:mcp_servers|mcpServers)\b|^sandbox_mode\b/m.test(text)) return [];
     const parsed = parseToml(rel, text);
     return finish(parsed, rel, parsed.roots.flatMap((r) => extractServers(parsed.doc, r, name)), true, unread);
   }

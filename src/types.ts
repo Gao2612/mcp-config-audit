@@ -114,6 +114,8 @@ export interface ServerDecl {
   texts: ModelText[];
   /** Tools the client runs without asking. */
   autoApprove: Arg[];
+  /** Client switches that approve more than one server. `weak` ones start servers but still ask about tools. */
+  approveAll: (Arg & { weak: boolean })[];
   /** The client trusts every tool of this server. */
   trustAll: Loc | undefined;
   publishes: Publish[];

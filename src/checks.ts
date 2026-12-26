@@ -169,7 +169,7 @@ export const CHECKS = {
     rule: "CA-003",
     title: "Every tool runs without asking the user",
     cwe: "CWE-862",
-    why: "The confirmation prompt is the last chance to notice a call that injected text asked for. This also covers tools the server adds later.",
+    why: "The confirmation prompt is the last chance to notice a call that injected text asked for. This also covers tools that are added later.",
     falsePositive: "Low risk for a local server that only reads public data.",
     remediation: "Approve individual read-only tools by name."
   },
