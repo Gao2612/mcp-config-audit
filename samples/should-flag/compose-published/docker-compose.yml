@@ -1,0 +1,16 @@
+services:
+  acme-mcp:
+    image: acme/mcp-server:1.4.0
+    command: ["--transport", "http", "--host", "0.0.0.0"]
+    ports:
+      - "8000:8000"
+    environment:
+      ACME_API_KEY: ${ACME_API_KEY}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    privileged: true
+  db:
+    image: postgres:17
+    ports: ["5432:5432"]
+    environment:
+      POSTGRES_PASSWORD: postgres

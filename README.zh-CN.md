@@ -1,0 +1,88 @@
+# mcp-config-audit
+
+[English](README.md) | **简体中文**
+
+在连接或部署一个 MCP server **之前**，先读一遍它的清单和配置。
+
+`mcp-config-audit` 查的是部署层：谁能连到这个 server、它能碰什么、它对模型说了什么、哪些保护被关掉了。它只读文件，不启动 server，不连接 server，也不执行配置里的任何命令。
+
+| 工具 | 查什么 |
+| :--- | :--- |
+| [mcp-desktop-guard](https://github.com/Gao2612/mcp-desktop-guard) | server 的源代码 |
+| **mcp-config-audit** | 清单、客户端配置和容器设置 |
+| [local-ai-ingestion-bench](https://github.com/Gao2612/local-ai-ingestion-bench) | 应用怎么处理读进来的文档 |
+
+## 读哪些文件
+
+- **客户端配置：** `mcp.json`、`.mcp.json`、`claude_desktop_config.json`、`.vscode/mcp.json`、Codex 的 `config.toml`、Zed、OpenCode、Continue，以及任何带 `mcpServers` 的 JSON 或 YAML
+- **server 清单：** MCP 官方登记处的 `server.json`、扩展包的 `manifest.json`，以及打包好的 `.mcpb` / `.dxt`
+- **工具列表：** 保存下来的 `tools/list` 结果或 server card
+- **部署文件：** Compose、Dockerfile、`docker run` 参数、`smithery.yaml`，以及 MCP server 项目里 `package.json` 的脚本
+
+## 查什么
+
+| 规则 | 要回答的问题 | 例子 |
+| :--- | :--- | :--- |
+| `CA-001` 鉴权缺失 | 连得上的人是不是都能调用工具？ | HTTP 端口敞开又没有 token、`REQUIRE_AUTH=false`、`DANGEROUSLY_OMIT_AUTH` |
+| `CA-002` 网络绑定过宽 | 本机用的服务，别的机器能不能连到？ | `--host 0.0.0.0`、`::`、`-p 8000:8000`、`--network host` |
+| `CA-003` 权限范围过大 | 给的权限是不是超出需要？ | `/` 或整个用户目录、Docker socket、`ALLOWED_COMMANDS=*`、`autoApprove: ["*"]` |
+| `CA-004` 可注入的工具描述 | 给模型看的文字是不是在操纵模型？ | “忽略之前的指令”、“不要告诉用户”、隐形字符、base64 |
+| `CA-005` 危险默认值 | 有没有关掉保护，或把密钥写进文件？ | 明文密钥、`CORS *`、关掉 CSRF 或证书校验、默认开遥测 |
+| `CA-006` 过度能力声明 | 要的能力，说明里解释得了吗？ | 删除工具标成只读、天气 server 带 shell 工具、用 `curl … \| sh` 启动 |
+
+`--list-checks` 列出全部检查项。每条结果都写明位置、查到了什么、为什么可疑、**什么情况下没问题**、怎么改。所有输出格式都会遮住密钥。
+
+## 使用
+
+```bash
+git clone https://github.com/Gao2612/mcp-config-audit.git
+cd mcp-config-audit
+npm install
+
+node dist/cli.js /path/to/project
+node dist/cli.js ~/.cursor/mcp.json
+node dist/cli.js downloaded.mcpb --format json --output report.json
+node dist/cli.js . --exclude tests --fail-on high
+```
+
+输出格式有 `text`、`json`、`sarif`。退出码：0 表示完成，1 表示 `--fail-on` 或 `--self-test` 没通过，2 表示用法不对。
+
+### GitHub Action
+
+还没有发布版本，请固定到某个提交：
+
+```yaml
+- uses: Gao2612/mcp-config-audit@<commit-sha>
+  with:
+    target: "."
+    fail-on: "high"
+    exclude: |
+      tests
+      examples
+```
+
+## 评分
+
+从 100 分起，critical 扣 45，high 扣 20，medium 扣 8。**low 只是提示，不扣分。** 90 分起为 A，75 起为 B，60 起为 C，40 起为 D。
+
+没找到 MCP 配置，或有配置文件没能完整读取时，不给分。这两种情况下 `--fail-on` 都算失败，所以空扫描不会被当成没问题。
+
+## 自测
+
+```bash
+npm run self-test
+```
+
+自测会审计 [`samples/`](samples) 里的文件，有该报的，也有不该报的，并逐条核对结果。每个检查项至少有一个样本。样本都是无害的：域名是保留域名，密钥是编的，没有任何东西会执行它们。
+
+## 局限
+
+- **看不到代码里的鉴权。** “没有配置鉴权”只表示配置里没写，下结论前请再看一下 server 本身。
+- **不联网。** server 实际发出的工具描述可能和文件里的不一样，可以把它的 `tools/list` 结果存下来一起审计。
+- **认的是说法，不是意思。** `CA-004` 认识中英文的常见说法，换一种新说法就可能漏掉。
+- **还不读：** `.env`、Kubernetes 和 Helm 文件、Goose 的 `config.yaml`、README 里的配置示例。
+- 有已知漏洞的版本、没锁版本的包，留给其他工具查。
+
+## 许可
+
+[MIT](LICENSE)

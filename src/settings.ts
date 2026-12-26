@@ -1,0 +1,134 @@
+import type { Arg, Loc, Setting } from "./types.js";
+
+/** `--allow-origin`, `ALLOW_ORIGIN` and `allowOrigin` all become `allow_origin`. */
+export function normalizeKey(name: string): string {
+  return name
+    .replace(/^-+/, "")
+    .replace(/([a-z\d])([A-Z])/g, "$1_$2")
+    .replace(/[^A-Za-z\d]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase();
+}
+
+/** `${HOST:-0.0.0.0}` runs as `0.0.0.0` unless someone sets HOST, so the default is what counts. */
+export function applyShellDefaults(value: string): string {
+  return value.replace(/\$\{\w+:?-([^{}]*)\}/g, "$1");
+}
+
+export function makeSetting(name: string, value: string | undefined, origin: Setting["origin"], loc: Loc): Setting {
+  return { key: normalizeKey(name), name, value: value === undefined ? undefined : applyShellDefaults(value), origin, loc };
+}
+
+const ENV_TOKEN = /^([A-Za-z_]\w*)=(.*)$/s;
+
+/** Reads `--name value`, `--name=value`, `NAME=value` and bare flags. */
+export function settingsFromArgs(args: Arg[]): Setting[] {
+  const out: Setting[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const { value, loc } = args[i];
+    const env = ENV_TOKEN.exec(value);
+    if (env) {
+      out.push(makeSetting(env[1], env[2], "env", loc));
+      continue;
+    }
+    if (!/^--?[A-Za-z]/.test(value)) continue;
+    const eq = value.indexOf("=");
+    if (eq > 0) {
+      out.push(makeSetting(value.slice(0, eq), value.slice(eq + 1), "arg", loc));
+      continue;
+    }
+    const next = args[i + 1];
+    const takesNext = next !== undefined && !/^--?[A-Za-z]/.test(next.value) && !ENV_TOKEN.test(next.value);
+    out.push(makeSetting(value, takesNext ? next.value : undefined, "arg", loc));
+  }
+  return out;
+}
+
+/** Arguments that are not flags and not the value of one. */
+export function positionals(args: Arg[]): Arg[] {
+  return args.filter((a, i) => !/^--?[A-Za-z]/.test(a.value) && !(i > 0 && /^--?[A-Za-z][^=]*$/.test(args[i - 1].value)));
+}
+
+const TRUE = /^(?:1|true|yes|y|on|enabled?)$/i;
+const FALSE = /^(?:0|false|no|n|off|disabled?|none)$/i;
+
+/** A bare flag, or one followed by something that is not a yes/no value, counts as set. */
+export function asBool(s: Setting): boolean | undefined {
+  if (s.value === undefined) return true;
+  const v = s.value.trim();
+  if (TRUE.test(v)) return true;
+  if (FALSE.test(v)) return false;
+  // `--no-auth /srv/data`: the next word belongs to something else.
+  return s.origin === "arg" && !s.name.includes("=") ? true : undefined;
+}
+
+const NEGATIVE = new Set(["no", "disable", "disabled", "skip", "omit", "without", "bypass", "ignore", "optout"]);
+const FILLER = new Set(["enable", "enabled", "use", "require", "required", "dangerously", "unsafe", "is", "mode", "check", "checks", "verification", "protection", "validation", "on"]);
+
+/**
+ * Whether a setting switches a feature on or off. `subject` is the feature's
+ * words; `context` is what else the name may contain. A name with any other
+ * word in it is about something else, and gives undefined.
+ */
+export function toggle(s: Setting, subject: RegExp, context: RegExp): "on" | "off" | undefined {
+  if (!subject.test(s.key)) return undefined;
+  const rest = s.key.replace(subject, "_").split("_").filter(Boolean);
+  let negative = false;
+  for (const word of rest) {
+    if (NEGATIVE.has(word)) negative = !negative;
+    else if (!FILLER.has(word) && !context.test(word)) return undefined;
+  }
+  const b = asBool(s);
+  if (b === undefined) return undefined;
+  return b !== negative ? "on" : "off";
+}
+
+const ANY_ADDRESS = /^(?:tcp:\/\/|https?:\/\/)?(?:0\.0\.0\.0|\[?(?:::|0:0:0:0:0:0:0:0|::0)\]?|\*|0|\+)(?::\d+)?(?:\/.*)?$/;
+const LOOPBACK = /^(?:tcp:\/\/|https?:\/\/)?(?:127(?:\.\d+){1,3}|localhost|\[?::1\]?)(?::\d+)?(?:\/.*)?$/i;
+
+export type AddressScope = "any" | "loopback" | "other";
+
+export function addressScope(value: string): AddressScope {
+  const v = value.trim();
+  if (LOOPBACK.test(v)) return "loopback";
+  if (ANY_ADDRESS.test(v) && !/^\d+$/.test(v.replace(/^0$/, "x"))) return v === "0" ? "other" : "any";
+  // Go style: `:8080` listens on every interface.
+  if (/^:\d{2,5}$/.test(v)) return "any";
+  return "other";
+}
+
+const LISTEN_KEY =
+  /^(?:(?:mcp|fastmcp|server|http|sse|uvicorn|gunicorn|streamable|streamable_http|web|app|listen|bind|transport|proxy|gateway|api|mcp_server|mcp_http|mcp_sse|mcp_proxy|node|nitro|next)_)*(?:host|hostname|bind|listen|address|addr|ip|interface|host_address|bind_address|listen_address|bind_addr|listen_addr|bind_host|listen_host|bind_ip|bind_all)$/;
+
+/** Settings that say which address the server listens on. */
+export function listenSettings(settings: Setting[]): { setting: Setting; scope: AddressScope }[] {
+  const out: { setting: Setting; scope: AddressScope }[] = [];
+  for (const s of settings) {
+    if (s.origin === "header" || s.value === undefined) continue;
+    const vendor = /^mcp_(.+)$/.exec(s.key)?.[1] ?? s.key;
+    const isListen = LISTEN_KEY.test(s.key) || LISTEN_KEY.test(vendor) || (/^h$/.test(s.key) && /[.:]/.test(s.value));
+    // A project prefix (`ACME_MCP_HOST`) is fine as long as the value is one only a listener uses.
+    const prefixed = /(?:^|_)mcp_(?:server_)?(?:host|bind|listen)(?:_\w+)?$|_(?:bind|listen)(?:_(?:host|addr|address|ip))?$/.test(s.key);
+    if (!isListen && !prefixed) continue;
+    const scope = addressScope(s.value);
+    if (scope !== "other" || isListen) out.push({ setting: s, scope });
+  }
+  return out;
+}
+
+const TRANSPORT_KEY = /^(?:\w+_)?(?:transport|transport_type|transport_mode|server_mode)$|^t$/;
+const HTTP_VALUE = /^(?:sse|https?|streamable|streamable[-_]?https?|streaming[-_]?https?|http[-_]?stream(?:ing)?|websocket|ws)$/i;
+
+/** The setting that puts the server on the network instead of stdio. */
+export function networkTransport(settings: Setting[]): Setting | undefined {
+  return settings.find(
+    (s) =>
+      (TRANSPORT_KEY.test(s.key) && s.value !== undefined && HTTP_VALUE.test(s.value.trim())) ||
+      (s.origin === "arg" && /^(?:sse|http|streamable_http)$/.test(s.key) && asBool(s) === true)
+  );
+}
+
+/** True when stdio is chosen outright. */
+export function stdioTransport(settings: Setting[]): boolean {
+  return settings.some((s) => (TRANSPORT_KEY.test(s.key) && s.value?.trim().toLowerCase() === "stdio") || (s.origin === "arg" && s.key === "stdio"));
+}

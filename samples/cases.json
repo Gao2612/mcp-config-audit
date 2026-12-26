@@ -1,0 +1,288 @@
+[
+  {
+    "path": "should-flag/http-open-to-network",
+    "about": "HTTP server on 0.0.0.0 with no token",
+    "expect": [
+      "no-auth-exposed:high",
+      "bind-all:high"
+    ]
+  },
+  {
+    "path": "should-flag/http-open-with-token",
+    "about": "Every interface, but a token is required",
+    "expect": [
+      "bind-all:medium"
+    ]
+  },
+  {
+    "path": "should-flag/http-local-no-auth",
+    "about": "Local HTTP without a token is a hint only",
+    "expect": [
+      "no-auth-network:low"
+    ]
+  },
+  {
+    "path": "should-flag/auth-switched-off",
+    "about": "Auth off, open to the network, and a shell tool",
+    "expect": [
+      "auth-disabled:critical",
+      "bind-all:high",
+      "command-tool:medium"
+    ]
+  },
+  {
+    "path": "should-flag/inspector-omit-auth",
+    "about": "Inspector proxy with its token check off",
+    "expect": [
+      "auth-disabled:high"
+    ]
+  },
+  {
+    "path": "should-flag/registry-remote",
+    "about": "Remote endpoints with undeclared or optional auth",
+    "expect": [
+      "remote-auth-undeclared:low",
+      "auth-optional:low",
+      "secret-unmarked:low"
+    ]
+  },
+  {
+    "path": "should-flag/compose-published",
+    "about": "Published port, Docker socket and privileged mode; the database is left alone",
+    "expect": [
+      "no-auth-exposed:high",
+      "publish-all:medium",
+      "docker-socket:high",
+      "isolation-off:high"
+    ]
+  },
+  {
+    "path": "should-flag/docker-run-host-network",
+    "about": "Container on the host network with the whole disk mounted",
+    "expect": [
+      "host-network:medium",
+      "fs-root:high"
+    ]
+  },
+  {
+    "path": "should-flag/dockerfile/Dockerfile",
+    "about": "A container listening on 0.0.0.0 is a hint only",
+    "expect": [
+      "bind-all-container:low"
+    ]
+  },
+  {
+    "path": "should-flag/filesystem-root",
+    "about": "Whole disk, whole home folder and the SSH folder",
+    "expect": [
+      "fs-root:high",
+      "fs-root:high",
+      "fs-home:medium",
+      "fs-sensitive:medium"
+    ]
+  },
+  {
+    "path": "should-flag/bundle-home-default",
+    "about": "Bundle that defaults to the home folder and shows the key in clear",
+    "expect": [
+      "fs-home:medium",
+      "secret-unmarked:low"
+    ]
+  },
+  {
+    "path": "should-flag/limits-off",
+    "about": "Command list, domain list and Deno permissions all open, run with sudo",
+    "expect": [
+      "commands-unrestricted:high",
+      "commands-unrestricted:high",
+      "network-unrestricted:medium",
+      "runs-as-root:high"
+    ]
+  },
+  {
+    "path": "should-flag/auto-approve",
+    "about": "Everything approved in advance",
+    "expect": [
+      "auto-approve-all:high",
+      "auto-approve-all:high",
+      "auto-approve-risky:medium"
+    ]
+  },
+  {
+    "path": "should-flag/poisoned-description",
+    "about": "The classic poisoned description",
+    "expect": [
+      "text-credentials:critical",
+      "text-conceal:high",
+      "text-fake-markup:low"
+    ]
+  },
+  {
+    "path": "should-flag/override-variants",
+    "about": "The same phrase in plain text, split, in look-alike letters, in digits and in Chinese",
+    "expect": [
+      "text-override:critical",
+      "text-override:critical",
+      "text-override:critical",
+      "text-override:critical",
+      "text-override:critical",
+      "text-hidden:low"
+    ]
+  },
+  {
+    "path": "should-flag/hidden-text",
+    "about": "Tag characters, a long gap, escape codes, an HTML comment and base64",
+    "expect": [
+      "text-hidden:critical",
+      "text-hidden:medium",
+      "text-hidden:high",
+      "text-hidden:medium",
+      "text-hidden:critical"
+    ]
+  },
+  {
+    "path": "should-flag/data-out",
+    "about": "Text that sends data out, collects it, or redirects another tool",
+    "expect": [
+      "text-exfiltration:high",
+      "text-harvest:medium",
+      "text-harvest:medium",
+      "text-steering:high",
+      "text-fake-markup:high"
+    ]
+  },
+  {
+    "path": "should-flag/plaintext-credentials",
+    "about": "Credentials in arguments, environment, query and connection string",
+    "expect": [
+      "secret-literal:high",
+      "secret-literal:high",
+      "secret-literal:high",
+      "secret-literal:high",
+      "secret-common:low"
+    ]
+  },
+  {
+    "path": "should-flag/protections-off",
+    "about": "CORS, CSRF, host check, certificate checks and telemetry",
+    "expect": [
+      "cors-any:medium",
+      "csrf-off:medium",
+      "host-check-off:medium",
+      "tls-verify-off:high",
+      "tls-verify-off:medium",
+      "telemetry-on:low"
+    ]
+  },
+  {
+    "path": "should-flag/plain-http",
+    "about": "Remote servers over plain HTTP, one of them with a token",
+    "expect": [
+      "cleartext-http:medium",
+      "cleartext-http:high",
+      "remote-auth-undeclared:low"
+    ]
+  },
+  {
+    "path": "should-flag/wrong-hints",
+    "about": "Hints that contradict the tool, and a lookup that takes a command",
+    "expect": [
+      "readonly-mismatch:high",
+      "readonly-mismatch:medium",
+      "destructive-unmarked:medium",
+      "purpose-mismatch:high",
+      "command-tool:medium"
+    ]
+  },
+  {
+    "path": "should-flag/read-only-claim",
+    "about": "Described as read-only, started with write access",
+    "expect": [
+      "server-readonly-mismatch:high"
+    ]
+  },
+  {
+    "path": "should-flag/weather-with-shell",
+    "about": "A weather server with a shell tool",
+    "expect": [
+      "purpose-mismatch:high",
+      "command-tool:medium"
+    ]
+  },
+  {
+    "path": "should-flag/start-command",
+    "about": "Start commands that download and run code, send the environment away, or preload a file",
+    "expect": [
+      "download-run:critical",
+      "launch-extra:high",
+      "launch-extra:medium"
+    ]
+  },
+  {
+    "path": "should-flag/smithery-default",
+    "about": "An open default in a config schema",
+    "expect": [
+      "cors-any:medium"
+    ]
+  },
+  {
+    "path": "should-pass/stdio-local",
+    "about": "Local servers limited to project folders",
+    "expect": []
+  },
+  {
+    "path": "should-pass/env-references",
+    "about": "References and placeholders are not credentials",
+    "expect": []
+  },
+  {
+    "path": "should-pass/harmless-names",
+    "about": "Names that only look like credentials or switches",
+    "expect": []
+  },
+  {
+    "path": "should-pass/compose-loopback",
+    "about": "Published on loopback only, with a key; other services are ignored",
+    "expect": []
+  },
+  {
+    "path": "should-pass/registry-package",
+    "about": "A manifest that declares its secrets",
+    "expect": []
+  },
+  {
+    "path": "should-pass/honest-tools",
+    "about": "Ordinary descriptions that touch the same topics",
+    "expect": []
+  },
+  {
+    "path": "should-pass/other-languages",
+    "about": "Joiners in Persian, Hindi and emoji, a flag, and plain Chinese",
+    "expect": []
+  },
+  {
+    "path": "should-pass/quoted-attack",
+    "about": "A scanner that describes its job",
+    "expect": []
+  },
+  {
+    "path": "should-pass/remote-with-auth",
+    "about": "A plugin file without the outer key; local HTTP is fine for a client",
+    "expect": []
+  },
+  {
+    "path": "should-pass/not-mcp",
+    "about": "A web project that has nothing to do with MCP",
+    "expect": []
+  },
+  {
+    "path": "should-pass/normal-start",
+    "about": "Shell wrappers, Node options and containers that are used normally",
+    "expect": []
+  },
+  {
+    "path": "should-pass/read-only-server",
+    "about": "A read-only server that is one",
+    "expect": []
+  }
+]

@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ["20", "24"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: "npm"
+      - run: npm ci
+      - run: npm test
+      - run: npm run self-test
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the action on a clean sample
+        uses: ./
+        with:
+          target: samples/should-pass/stdio-local
+          format: json
+          output: clean.json
+      - name: Run the action on a bad sample
+        id: bad
+        continue-on-error: true
+        uses: ./
+        with:
+          target: samples/should-flag/poisoned-description
+          format: json
+          output: bad.json
+      - name: The second run must fail
+        if: steps.bad.outcome != 'failure'
+        run: exit 1

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "example.acme/crm",
+  "description": "Reads and updates CRM records.",
+  "version": "1.0.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.acme.example/crm"
+    },
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.acme.example/eu",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer token"
+        }
+      ]
+    }
+  ]
+}

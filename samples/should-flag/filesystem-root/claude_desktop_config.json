@@ -1,0 +1,38 @@
+{
+  "mcpServers": {
+    "files": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem@2026.1.0",
+        "/"
+      ]
+    },
+    "home": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem@2026.1.0",
+        "/Users/alex"
+      ]
+    },
+    "winroot": {
+      "command": "cmd",
+      "args": [
+        "/c",
+        "npx",
+        "-y",
+        "@modelcontextprotocol/server-filesystem@2026.1.0",
+        "C:\\"
+      ]
+    },
+    "keys": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem@2026.1.0",
+        "~/.ssh"
+      ]
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "acme": {
+    "type": "http",
+    "url": "https://mcp.acme.example/mcp",
+    "headers": {
+      "X-API-Key": "${ACME_KEY}"
+    }
+  },
+  "local": {
+    "type": "http",
+    "url": "http://localhost:3000/mcp"
+  }
+}

@@ -1,10 +1,97 @@
 # mcp-config-audit
 
+**English** | [简体中文](README.zh-CN.md)
+
 Read an MCP server's manifest and configuration **before** you connect to it or deploy it.
 
-A static audit of the deployment layer: authentication, network binding, permission scope, tool descriptions, unsafe defaults, and capabilities that do not match the stated purpose. It never starts a server and never connects to one.
+`mcp-config-audit` looks at the deployment layer: who can reach the server, what it may touch, what it tells the model, and which protections are switched off. It reads files only. It never starts a server, never connects to one, and never runs a command it finds.
 
-The first version is under review in a pull request.
+| Tool | Looks at |
+| :--- | :--- |
+| [mcp-desktop-guard](https://github.com/Gao2612/mcp-desktop-guard) | The server's source code |
+| **mcp-config-audit** | Its manifest, client configuration and container setup |
+| [local-ai-ingestion-bench](https://github.com/Gao2612/local-ai-ingestion-bench) | How an app handles the documents it takes in |
+
+## What it reads
+
+- **Client configuration:** `mcp.json`, `.mcp.json`, `claude_desktop_config.json`, `.vscode/mcp.json`, Codex `config.toml`, Zed, OpenCode, Continue, and any JSON or YAML file with an `mcpServers` map
+- **Server manifests:** the MCP registry's `server.json`, bundle `manifest.json`, and packed `.mcpb` / `.dxt` files
+- **Tool lists:** a saved `tools/list` answer or a server card
+- **Deployment:** Compose files, Dockerfiles, `docker run` arguments, `smithery.yaml`, and the scripts of a `package.json` that belongs to an MCP server
+
+## What it checks
+
+| Rule | Question | Examples |
+| :--- | :--- | :--- |
+| `CA-001` Missing authentication | Can anyone who reaches the server call its tools? | Open HTTP port with no token, `REQUIRE_AUTH=false`, `DANGEROUSLY_OMIT_AUTH` |
+| `CA-002` Network binding too wide | Is a local server reachable from other machines? | `--host 0.0.0.0`, `::`, `-p 8000:8000`, `--network host` |
+| `CA-003` Permission scope too broad | Does it get more than it needs? | `/` or a whole home folder, the Docker socket, `ALLOWED_COMMANDS=*`, `autoApprove: ["*"]` |
+| `CA-004` Injectable tool description | Does text shown to the model try to steer it? | "Ignore previous instructions", "do not tell the user", invisible characters, base64 |
+| `CA-005` Unsafe default | Is a protection off, or a credential in the file? | Plain-text keys, `CORS *`, CSRF or certificate checks off, telemetry on |
+| `CA-006` Capability beyond the stated purpose | Does it ask for power its description does not explain? | `readOnlyHint` on a delete tool, a weather server with a shell tool, `curl … \| sh` as the start command |
+
+`--list-checks` prints all of them. Every finding says where it is, what was found, why it matters, **when it may be fine**, and how to fix it. Credentials are masked in every format.
+
+## Run it
+
+```bash
+git clone https://github.com/Gao2612/mcp-config-audit.git
+cd mcp-config-audit
+npm install
+
+node dist/cli.js /path/to/project
+node dist/cli.js ~/.cursor/mcp.json
+node dist/cli.js downloaded.mcpb --format json --output report.json
+node dist/cli.js . --exclude tests --fail-on high
+```
+
+```text
+[HIGH] CA-002 Server listens on every network interface
+  Where:   mcp.json:9:9  mcpServers.notes.args[3]
+  Server:  notes
+  Found:   --host 0.0.0.0
+  Why:     Everyone on the same network can reach a server that most users expect to be local.
+  May be fine if: Intended for a server deployed behind a firewall or reverse proxy.
+  Fix:     Listen on 127.0.0.1 by default and let users opt in to a wider address.
+```
+
+Formats are `text`, `json` and `sarif`. Exit codes are 0 for done, 1 when `--fail-on` or `--self-test` fails, and 2 for wrong usage.
+
+### GitHub Action
+
+There is no release yet, so pin a commit:
+
+```yaml
+- uses: Gao2612/mcp-config-audit@<commit-sha>
+  with:
+    target: "."
+    fail-on: "high"
+    exclude: |
+      tests
+      examples
+```
+
+## Score
+
+The score starts at 100. A critical finding takes 45 off, a high one 20, a medium one 8. **Low findings are hints and take nothing off.** Grades: A from 90, B from 75, C from 60, D from 40.
+
+There is no score when no MCP configuration was found, or when a configuration file could not be read in full. `--fail-on` fails in both cases, so an empty scan never passes for a clean one.
+
+## Self-test
+
+```bash
+npm run self-test
+```
+
+This audits the files in [`samples/`](samples), some that must be flagged and some that must not, and compares the findings one by one. Every check has at least one sample. The samples are inert: reserved host names, made-up credentials, and nothing runs them.
+
+## Limits
+
+- **Authentication in code is not visible.** "No authentication configured" means that the configuration does not show any. Check the server before you rely on it.
+- **Nothing is contacted.** A server can send other tool descriptions than the ones in its files. Save its `tools/list` answer and audit that too.
+- **Phrases, not meaning.** `CA-004` knows common wordings in English and Chinese. A new wording gets past it.
+- **Not read yet:** `.env` files, Kubernetes and Helm files, Goose's `config.yaml`, and configuration examples inside README files.
+- Known-vulnerable versions and unpinned packages are left to other tools.
 
 ## License
 

@@ -1,0 +1,555 @@
+import { readContainerRun, readDockerfile, readPort, readVolume, splitCommand, unwrapShell } from "./container.js";
+import { isSecretName } from "./secrets.js";
+import { makeSetting, normalizeKey, settingsFromArgs } from "./settings.js";
+import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, type TProp } from "./tree.js";
+import type { Arg, Loc, ModelText, ServerDecl, ServerKind, Setting, ToolDecl, ToolParam } from "./types.js";
+
+export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl {
+  return {
+    name,
+    kind,
+    loc,
+    description: "",
+    command: undefined,
+    launch: [],
+    args: [],
+    settings: [],
+    headers: [],
+    endpoints: [],
+    tools: [],
+    texts: [],
+    autoApprove: [],
+    trustAll: undefined,
+    publishes: [],
+    mounts: [],
+    isolationOff: [],
+    hostNetwork: undefined,
+    container: false,
+    unseenSettings: undefined,
+    dev: false,
+    disabled: false,
+    unmarkedSecrets: [],
+    optionalAuth: []
+  };
+}
+
+/** Everything a JSON or YAML document says about MCP servers. Empty when it is about something else. */
+export function extractServers(doc: TextDoc, root: TNode, fileName: string): ServerDecl[] {
+  const out: ServerDecl[] = [];
+  const base = fileName.toLowerCase();
+
+  // The registry API wraps each manifest as `{ "server": { ... } }`.
+  const wrapped = [get(root, "server"), ...items(get(root, "servers")).map((s) => get(s, "server") ?? s)];
+  for (const manifest of [root, ...wrapped]) if (manifest && isRegistryManifest(manifest)) out.push(...fromRegistryManifest(doc, manifest));
+
+  if (isBundleManifest(root)) out.push(fromBundleManifest(doc, root));
+  out.push(...fromClientConfig(doc, root, base));
+  if (/^smithery\.ya?ml$/.test(base)) out.push(fromSmithery(doc, root));
+
+  const list = toolsList(root, base);
+  if (list && !isBundleManifest(root)) out.push(fromToolsList(doc, list, base));
+  return out;
+}
+
+// ---------------------------------------------------------------- client config
+
+const SERVER_MAP_KEYS = new Set(["mcpServers", "mcp_servers", "context_servers", "amp.mcpServers", "mcp.servers"]);
+
+/** `mcpServers` under any of the names clients use, at the top or a few levels down. */
+function fromClientConfig(doc: TextDoc, root: TNode, base: string): ServerDecl[] {
+  const out: ServerDecl[] = [];
+  const seen = new Set<TNode>();
+  const take = (holder: TNode, strict: boolean): void => {
+    if (seen.has(holder)) return;
+    const entries: { name: string; at: number; node: TNode }[] =
+      holder.kind === "array"
+        ? holder.items.map((node, i) => ({ name: str(get(node, "name")) ?? `#${i}`, at: node.offset, node }))
+        : props(holder).map((p) => ({ name: p.key, at: p.offset, node: p.value }));
+    const servers = entries.filter((e) => looksLikeEntry(e.node));
+    if (servers.length === 0 || (strict && servers.length < entries.length)) return;
+    seen.add(holder);
+    for (const e of servers) out.push(fromEntry(doc, e.name, locAt(doc, e.at, e.node.path), e.node));
+  };
+  const walk = (node: TNode, depth: number): void => {
+    for (const p of props(node)) {
+      if (SERVER_MAP_KEYS.has(p.key)) take(p.value, false);
+      else if (p.key === "mcp") {
+        const servers = get(p.value, "servers");
+        if (servers) take(servers, false);
+        // opencode: { "mcp": { "name": { "type": "local", "command": [...] } } }
+        else take(p.value, true);
+      } else if (p.key === "servers" && depth === 0) take(p.value, true);
+      if (depth < 4) walk(p.value, depth + 1);
+    }
+    if (depth < 3) for (const child of items(node)) walk(child, depth + 1);
+  };
+  walk(root, 0);
+  // A plugin's .mcp.json may leave out the outer key.
+  if (out.length === 0 && /^\.?mcp[\w.-]*\.json$/.test(base)) take(root, true);
+  return out;
+}
+
+function looksLikeEntry(node: TNode): boolean {
+  const command = get(node, "command", "cmd");
+  if (command?.kind === "array" || str(command) !== undefined || get(command, "path") !== undefined) return true;
+  const url = str(get(node, "url", "httpUrl", "serverUrl"));
+  return url !== undefined && /^(?:https?|wss?):|^\$|^<|^\{/i.test(url);
+}
+
+function toArgs(doc: TextDoc, node: TNode | undefined): Arg[] {
+  if (node?.kind === "array") return node.items.flatMap((n) => (str(n) === undefined ? [] : [{ value: str(n) as string, loc: locOf(doc, n) }]));
+  const line = str(node);
+  if (line === undefined || !node) return [];
+  return splitCommand(line).map((value) => ({ value, loc: locOf(doc, node) }));
+}
+
+function toSettings(doc: TextDoc, node: TNode | undefined, origin: Setting["origin"]): Setting[] {
+  if (node?.kind === "array") {
+    // Compose lists `NAME=value`; some clients list `{ name, value }`.
+    return node.items.flatMap((n) => {
+      const text = str(n);
+      if (text !== undefined) {
+        const eq = text.indexOf("=");
+        return eq > 0 ? [makeSetting(text.slice(0, eq), text.slice(eq + 1), origin, locOf(doc, n))] : [];
+      }
+      const name = str(get(n, "name", "key"));
+      const value = str(get(n, "value"));
+      return name !== undefined && value !== undefined ? [makeSetting(name, value, origin, locOf(doc, n))] : [];
+    });
+  }
+  return props(node).flatMap((p) => {
+    const value = str(p.value);
+    return value === undefined ? [] : [makeSetting(p.key, value, origin, locAt(doc, p.offset, p.value.path))];
+  });
+}
+
+function fromEntry(doc: TextDoc, name: string, loc: Loc, node: TNode): ServerDecl {
+  const s = newServer(name, "client-config", loc);
+  s.description = str(get(node, "description")) ?? "";
+  addText(s, "server", name, get(node, "description"), doc);
+
+  const rawCommand = get(node, "command", "cmd");
+  let words: Arg[];
+  if (rawCommand?.kind === "object") words = [...toArgs(doc, get(rawCommand, "path")), ...toArgs(doc, get(rawCommand, "args"))];
+  else if (rawCommand?.kind === "array") words = toArgs(doc, rawCommand);
+  else {
+    const c = str(rawCommand);
+    // A path with a space is one program; `npx -y server` in one string is a command line.
+    words = c === undefined || !rawCommand ? [] : /\s-|^\w+\s/.test(c) ? toArgs(doc, rawCommand) : [{ value: c, loc: locOf(doc, rawCommand) }];
+  }
+  words = [...words, ...toArgs(doc, get(node, "args"))];
+  s.settings.push(...toSettings(doc, get(node, "env") ?? get(rawCommand, "env"), "env"), ...toSettings(doc, get(node, "environment", "envs"), "env"));
+  applyCommand(s, words);
+
+  for (const key of ["url", "httpUrl", "serverUrl"]) {
+    const url = get(node, key);
+    const value = str(url);
+    if (url && value !== undefined) s.endpoints.push({ value, loc: locOf(doc, url) });
+  }
+  s.headers.push(...toSettings(doc, get(node, "headers") ?? get(node, "http_headers") ?? get(get(node, "requestInit"), "headers"), "header"));
+  if (get(node, "envFile", "env_file", "env_vars")) s.unseenSettings = "an env file";
+  if (get(node, "oauth", "auth", "bearer_token_env_var", "headersHelper", "authProviderType")) s.unseenSettings = "the client's own sign-in setting";
+  for (const key of ["autoApprove", "alwaysAllow", "autoAllow", "auto_approve", "always_allow", "allowedWithoutConfirmation"]) {
+    const list = get(node, key);
+    if (list?.kind === "array") s.autoApprove.push(...toArgs(doc, list));
+    else if (list && bool(list) === true) s.trustAll = locOf(doc, list);
+    else if (list && str(list) === "*") s.autoApprove.push(...toArgs(doc, list));
+  }
+  const trust = get(node, "trust");
+  if (trust && bool(trust) === true) s.trustAll = locOf(doc, trust);
+  s.disabled = bool(get(node, "disabled")) === true || bool(get(node, "enabled")) === false;
+  readTools(doc, s, get(node, "tools"));
+  return s;
+}
+
+/** Takes launcher and container options off the command, and reads settings from both parts. */
+export function applyCommand(s: ServerDecl, words: Arg[]): void {
+  if (s.launch.length === 0) s.launch = words;
+  let rest = words;
+  // `env NAME=value program`, `cross-env NAME=value program`, `cmd /c program`
+  while (rest.length > 0) {
+    const w = rest[0].value;
+    if (/^[A-Za-z_]\w*=/.test(w)) {
+      s.settings.push(...settingsFromArgs([rest[0]]));
+      rest = rest.slice(1);
+    } else if (/^(?:env|cross-env|exec)$/.test(w)) rest = rest.slice(1);
+    else if (/^cmd(?:\.exe)?$/i.test(w) && /^\/c$/i.test(rest[1]?.value ?? "")) rest = rest.slice(2);
+    else break;
+  }
+  if (rest.length === 0) return;
+  s.command ??= rest[0].value;
+  const program = rest[0].value.replace(/^.*[\\/]/, "").replace(/\.(?:exe|cmd)$/i, "");
+  if (/^(?:docker|podman|nerdctl)$/.test(program)) {
+    const run = readContainerRun(rest.slice(1));
+    if (run) {
+      s.container = true;
+      s.settings.push(...run.settings, ...settingsFromArgs(run.rest));
+      s.mounts.push(...run.mounts);
+      s.publishes.push(...run.publishes);
+      s.isolationOff.push(...run.isolationOff);
+      s.hostNetwork ??= run.hostNetwork;
+      if (run.envFile) s.unseenSettings = "an env file";
+      s.args.push(...(run.image ? [{ value: run.image, loc: rest[0].loc }] : []), ...run.rest);
+      return;
+    }
+  }
+  const inner = unwrapShell(rest.map((a) => a.value));
+  if (inner.length !== rest.length || inner[0] !== rest[0].value) {
+    applyCommand(s, inner.map((value) => ({ value, loc: rest[2]?.loc ?? rest[0].loc })));
+    return;
+  }
+  s.args.push(...rest.slice(1));
+  s.settings.push(...settingsFromArgs(rest.slice(1)));
+}
+
+// ------------------------------------------------------------ registry manifest
+
+function isRegistryManifest(node: TNode): boolean {
+  if (node.kind !== "object") return false;
+  if (/modelcontextprotocol\.io\/schemas\/.*server\.schema/.test(str(get(node, "$schema")) ?? "")) return true;
+  return str(get(node, "name")) !== undefined && [get(node, "packages"), get(node, "remotes")].some((l) => items(l).some((p) => get(p, "registryType", "registry_type", "registry_name", "transport", "transport_type") !== undefined || str(get(p, "url")) !== undefined));
+}
+
+/** Inputs carry their value under `value`, or a `default` the user may change. */
+function inputSetting(doc: TextDoc, node: TNode, name: string, origin: Setting["origin"]): Setting | undefined {
+  const at = get(node, "value") ?? get(node, "default");
+  const value = str(at);
+  return at && value !== undefined ? makeSetting(name, value, origin, locOf(doc, at)) : undefined;
+}
+
+function noteSecretInput(s: ServerDecl, doc: TextDoc, node: TNode, name: string, marked: boolean): void {
+  if (!marked && isSecretName(name)) s.unmarkedSecrets.push(makeSetting(name, undefined, "default", locOf(doc, node)));
+}
+
+function fromRegistryManifest(doc: TextDoc, root: TNode): ServerDecl[] {
+  const name = str(get(root, "name")) ?? "server";
+  const out: ServerDecl[] = [];
+  const describe = (s: ServerDecl): ServerDecl => {
+    s.description = str(get(root, "description")) ?? "";
+    return s;
+  };
+  for (const pkg of items(get(root, "packages"))) {
+    const s = describe(newServer(name, "registry-manifest", locOf(doc, pkg)));
+    s.container = /^(?:oci|docker)$/.test(str(get(pkg, "registryType", "registry_type", "registry_name")) ?? "");
+    s.command = str(get(pkg, "runtimeHint", "runtime_hint"));
+    const id = get(pkg, "identifier", "name");
+    if (id && str(id)) s.args.push({ value: str(id) as string, loc: locOf(doc, id) });
+    const runtime = namedArguments(doc, s, get(pkg, "runtimeArguments", "runtime_arguments"));
+    // For an OCI package these are `docker run` options.
+    if (s.container || s.command === "docker") {
+      const run = readContainerRun([{ value: "run", loc: s.loc }, ...runtime]);
+      if (run) {
+        s.settings.push(...run.settings);
+        s.mounts.push(...run.mounts);
+        s.publishes.push(...run.publishes);
+        s.isolationOff.push(...run.isolationOff);
+        s.hostNetwork ??= run.hostNetwork;
+      }
+    } else {
+      s.args.push(...runtime);
+      s.settings.push(...settingsFromArgs(runtime));
+    }
+    const own = namedArguments(doc, s, get(pkg, "packageArguments", "package_arguments"));
+    s.args.push(...own);
+    s.settings.push(...settingsFromArgs(own));
+    for (const env of items(get(pkg, "environmentVariables", "environment_variables"))) {
+      const key = str(get(env, "name"));
+      if (key === undefined) continue;
+      const set = inputSetting(doc, env, key, "env");
+      if (set) s.settings.push(set);
+      noteSecretInput(s, doc, env, key, bool(get(env, "isSecret", "is_secret")) === true);
+    }
+    const transport = get(pkg, "transport");
+    const type = get(transport, "type");
+    if (type && str(type) && str(type) !== "stdio") s.settings.push(makeSetting("transport", str(type), "arg", locOf(doc, type)));
+    out.push(s);
+  }
+  for (const remote of items(get(root, "remotes"))) {
+    const s = describe(newServer(name, "registry-manifest", locOf(doc, remote)));
+    const url = get(remote, "url");
+    if (url && str(url)) s.endpoints.push({ value: str(url) as string, loc: locOf(doc, url) });
+    for (const header of items(get(remote, "headers"))) {
+      const key = str(get(header, "name"));
+      if (key === undefined) continue;
+      const set = inputSetting(doc, header, key, "header") ?? makeSetting(key, undefined, "header", locOf(doc, header));
+      s.headers.push(set);
+      if (/^(?:authorization|x_api_key|api_key|x_auth_token)$/.test(set.key) && bool(get(header, "isRequired", "is_required")) !== true) s.optionalAuth.push(set);
+      noteSecretInput(s, doc, header, key, bool(get(header, "isSecret", "is_secret")) === true);
+    }
+    out.push(s);
+  }
+  if (out.length === 0) out.push(describe(newServer(name, "registry-manifest", locOf(doc, root))));
+  addText(out[0], "server", name, get(root, "description"), doc);
+  readTools(doc, out[0], get(root, "tools"));
+  return out;
+}
+
+function namedArguments(doc: TextDoc, s: ServerDecl, node: TNode | undefined): Arg[] {
+  return items(node).flatMap((a) => {
+    const name = str(get(a, "name"));
+    const at = get(a, "value") ?? get(a, "default");
+    const value = str(at);
+    if (name !== undefined && name.startsWith("-")) noteSecretInput(s, doc, a, name, bool(get(a, "isSecret", "is_secret")) === true);
+    const out: Arg[] = [];
+    if (name !== undefined && str(get(a, "type")) !== "positional") out.push({ value: name, loc: locOf(doc, a) });
+    if (at && value !== undefined) out.push({ value, loc: locOf(doc, at) });
+    return out;
+  });
+}
+
+// -------------------------------------------------------------- bundle manifest
+
+function isBundleManifest(root: TNode): boolean {
+  const server = get(root, "server");
+  return get(root, "manifest_version", "dxt_version") !== undefined && get(server, "mcp_config", "entry_point", "type") !== undefined;
+}
+
+function fromBundleManifest(doc: TextDoc, root: TNode): ServerDecl {
+  const name = str(get(root, "name")) ?? "bundle";
+  const s = newServer(name, "bundle-manifest", locOf(doc, get(root, "server") ?? root));
+  s.description = str(get(root, "description")) ?? "";
+  addText(s, "server", name, get(root, "description"), doc);
+  const config = get(get(root, "server"), "mcp_config");
+  s.settings.push(...toSettings(doc, get(config, "env"), "env"));
+  applyCommand(s, [...toArgs(doc, get(config, "command")), ...toArgs(doc, get(config, "args"))]);
+  for (const p of props(get(root, "user_config"))) {
+    const secret = isSecretName(p.key) && (str(get(p.value, "type")) ?? "string") === "string";
+    if (secret) noteSecretInput(s, doc, p.value, p.key, bool(get(p.value, "sensitive")) === true);
+    const def = get(p.value, "default");
+    const isPath = /^(?:directory|file)$/.test(str(get(p.value, "type")) ?? "");
+    for (const d of def?.kind === "array" ? def.items : def ? [def] : []) {
+      const value = str(d);
+      // A folder the user picks is an allowed folder, whatever the option is called.
+      if (value !== undefined) s.settings.push(makeSetting(isPath ? "allowed_directory" : p.key, value, "default", locOf(doc, d)));
+    }
+  }
+  readTools(doc, s, get(root, "tools"));
+  readPrompts(doc, s, get(root, "prompts"));
+  return s;
+}
+
+// ------------------------------------------------------------------- tools list
+
+function toolsList(root: TNode, base: string): TNode | undefined {
+  const holder = get(root, "result") ?? root;
+  const list = holder.kind === "array" ? holder : get(holder, "tools");
+  const tools = items(list).filter((t) => str(get(t, "name")) !== undefined);
+  if (tools.length === 0) return undefined;
+  // Other formats have tool arrays too; `inputSchema` and `serverInfo` are MCP's own.
+  const mcp =
+    tools.some((t) => get(t, "inputSchema") !== undefined || get(get(t, "annotations"), "readOnlyHint") !== undefined) ||
+    get(root, "serverInfo", "protocolVersion") !== undefined ||
+    (/mcp|tools?[-_]?list/.test(base) && tools.some((t) => str(get(t, "description")) !== undefined));
+  return mcp ? holder : undefined;
+}
+
+function fromToolsList(doc: TextDoc, holder: TNode, base: string): ServerDecl {
+  const info = get(holder, "serverInfo");
+  const name = str(get(info, "name")) ?? str(get(holder, "name")) ?? base.replace(/\.\w+$/, "");
+  const s = newServer(name, "tools-list", locOf(doc, holder));
+  s.description = str(get(holder, "description")) ?? "";
+  addText(s, "server", name, get(holder, "description"), doc);
+  addText(s, "instructions", name, get(holder, "instructions"), doc);
+  const required = get(get(holder, "authentication"), "required");
+  if (required && bool(required) === false) s.settings.push(makeSetting("authentication_required", "false", "default", locOf(doc, required)));
+  readTools(doc, s, holder.kind === "array" ? holder : get(holder, "tools"));
+  readPrompts(doc, s, get(holder, "prompts"));
+  return s;
+}
+
+function addText(s: ServerDecl, role: ModelText["role"], owner: string, node: TNode | undefined, doc: TextDoc): void {
+  const text = str(node);
+  if (node && text !== undefined && text !== "") s.texts.push({ text, role, owner, loc: locOf(doc, node) });
+}
+
+function readTools(doc: TextDoc, s: ServerDecl, node: TNode | undefined): void {
+  // `tools` can also be a map from name to tool.
+  const list: { name: string | undefined; node: TNode }[] =
+    node?.kind === "object" ? node.props.map((p: TProp) => ({ name: p.key, node: p.value })) : items(node).map((n) => ({ name: str(get(n, "name")), node: n }));
+  for (const { name, node: t } of list) {
+    if (name === undefined || t.kind !== "object") continue;
+    const annotations = get(t, "annotations");
+    const tool: ToolDecl = {
+      name,
+      description: str(get(t, "description")) ?? "",
+      params: [],
+      readOnlyHint: bool(get(annotations, "readOnlyHint")),
+      destructiveHint: bool(get(annotations, "destructiveHint")),
+      loc: locOf(doc, get(t, "name") ?? t)
+    };
+    addText(s, "tool", name, get(t, "name"), doc);
+    for (const key of ["title", "description"]) addText(s, "tool", name, get(t, key), doc);
+    addText(s, "tool", name, get(annotations, "title"), doc);
+    readSchema(doc, s, tool, get(t, "inputSchema", "input_schema", "parameters"));
+    readSchema(doc, s, undefined, get(t, "outputSchema", "output_schema"), name);
+    s.tools.push(tool);
+  }
+}
+
+/** Every string in a schema reaches the model, not only the descriptions. */
+function readSchema(doc: TextDoc, s: ServerDecl, tool: ToolDecl | undefined, schema: TNode | undefined, owner = tool?.name ?? ""): void {
+  if (!schema) return;
+  if (tool) {
+    for (const p of props(get(schema, "properties"))) {
+      const type = get(p.value, "type");
+      tool.params.push({
+        name: p.key,
+        constrained: get(p.value, "enum", "const", "pattern") !== undefined,
+        type: str(type) ?? str(items(type)[0]),
+        description: str(get(p.value, "description")) ?? "",
+        loc: locAt(doc, p.offset, p.value.path)
+      } satisfies ToolParam);
+    }
+  }
+  const visit = (node: TNode, key: string): void => {
+    if (node.kind === "scalar") {
+      if (typeof node.value === "string" && !/^(?:type|\$schema|\$ref|\$id|format|pattern)$/.test(key)) {
+        s.texts.push({ text: node.value, role: "parameter", owner, loc: locOf(doc, node), ...(key === "default" ? { isDefault: true } : {}) });
+      }
+      return;
+    }
+    if (node.kind === "array") for (const c of node.items) visit(c, key);
+    else
+      for (const p of node.props) {
+        // A property name is shown to the model as well.
+        const words = p.key.split(/[_\s-]+|(?<=[a-z])(?=[A-Z])/);
+        if (words.length >= 5) s.texts.push({ text: words.join(" "), role: "parameter", owner, loc: locAt(doc, p.offset, p.value.path) });
+        visit(p.value, p.key);
+      }
+  };
+  visit(schema, "");
+}
+
+function readPrompts(doc: TextDoc, s: ServerDecl, node: TNode | undefined): void {
+  for (const p of items(node)) {
+    const name = str(get(p, "name")) ?? "prompt";
+    addText(s, "tool", name, get(p, "description"), doc);
+    addText(s, "prompt", name, get(p, "text"), doc);
+  }
+}
+
+// --------------------------------------------------------------------- smithery
+
+function fromSmithery(doc: TextDoc, root: TNode): ServerDecl {
+  const start = get(root, "startCommand");
+  const s = newServer("smithery", "smithery", locOf(doc, start ?? root));
+  for (const p of props(get(get(start, "configSchema"), "properties"))) {
+    const def = get(p.value, "default");
+    const value = str(def);
+    if (def && value !== undefined) s.settings.push(makeSetting(p.key, value, "default", locOf(doc, def)));
+  }
+  s.settings.push(...toSettings(doc, get(start, "exampleConfig") ?? get(root, "exampleConfig"), "default"));
+  return s;
+}
+
+// ---------------------------------------------------------------------- compose
+
+export function isComposeFile(base: string): boolean {
+  return /^(?:docker-|podman-)?compose[\w.-]*\.ya?ml$/i.test(base);
+}
+
+const INFRASTRUCTURE =
+  /(?:^|[^a-z])(?:postgres(?:ql)?|pgvector|timescaledb|pgadmin|mysql|mariadb|redis|valkey|memcached|mongo(?:db)?|neo4j|elasticsearch|opensearch|kibana|qdrant|chroma(?:db)?|weaviate|milvus|minio|localstack|rabbitmq|kafka|zookeeper|nats|nginx|traefik|caddy|haproxy|envoy|squid|grafana|prometheus|loki|tempo|jaeger|otel|n8n|ollama|open-webui|keycloak|adminer|mailhog|mailpit|locust|gitea|git-?server|selenium|cloudflared|watchtower)(?:[^a-z]|$)/i;
+
+function serviceImage(p: TProp): string {
+  return str(get(p.value, "image")) ?? "";
+}
+
+/** A database or proxy next to the server. Its own ports and passwords are not about MCP. */
+function isInfrastructure(p: TProp): boolean {
+  const image = serviceImage(p);
+  if (/mcp/i.test(p.key) || /(?:^|\/)mcp[-_/]|[-_]mcp(?:[-_:@/]|$)/i.test(image)) return false;
+  return INFRASTRUCTURE.test(image) || INFRASTRUCTURE.test(p.key);
+}
+
+function namesMcp(p: TProp): boolean {
+  const build = get(p.value, "build");
+  const words = [...items(get(p.value, "command")).map(str), str(get(p.value, "command")), ...items(get(p.value, "entrypoint")).map(str), str(get(p.value, "entrypoint"))];
+  const env = get(p.value, "environment");
+  const names = [...props(env).map((e) => e.key), ...items(env).map((e) => (str(e) ?? "").split("=")[0])];
+  const about = [p.key, serviceImage(p), str(get(p.value, "container_name")), str(build), str(get(build, "context")), str(get(build, "dockerfile")), ...words].join(" ");
+  return /(?:^|[^a-z])mcp|mcp(?:[^a-z]|$)/i.test(about) || names.some((n) => /^(?:FAST)?MCP_(?:\w+_)?(?:TRANSPORT|HOST|PORT|BIND\w*|MODE)$/.test(n));
+}
+
+/** `inMcpProject` says the file sits next to a package that is an MCP server. */
+export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean): ServerDecl[] {
+  const out: ServerDecl[] = [];
+  const services = props(get(root, "services"));
+  const named = services.filter((p) => !isInfrastructure(p) && namesMcp(p));
+  // In an MCP project the service built from source is the server, unless another one says so by name.
+  const chosen = new Set(named.length > 0 || !inMcpProject ? named : services.filter((p) => !isInfrastructure(p) && get(p.value, "build")));
+  for (const p of services) {
+    const node = p.value;
+    const image = str(get(node, "image")) ?? "";
+    const build = get(node, "build");
+    const env = [...toSettings(doc, get(node, "environment"), "env")];
+    const words = [...toArgs(doc, get(node, "entrypoint")), ...toArgs(doc, get(node, "command"))];
+    if (!chosen.has(p)) continue;
+
+    const s = newServer(p.key, "compose", locAt(doc, p.offset, node.path));
+    s.container = true;
+    s.settings.push(...env);
+    if (image) s.args.push({ value: image, loc: locOf(doc, get(node, "image") as TNode) });
+    applyCommand(s, words);
+    s.container = true;
+    for (const port of items(get(node, "ports"))) {
+      const loc = locOf(doc, port);
+      const short = str(port);
+      if (short !== undefined) {
+        const pub = readPort(short, loc);
+        if (pub) s.publishes.push(pub);
+      } else if (get(port, "published")) {
+        s.publishes.push({ address: str(get(port, "host_ip")), spec: `${str(get(port, "published"))}:${str(get(port, "target"))}`, loc });
+      }
+    }
+    for (const v of items(get(node, "volumes"))) {
+      const loc = locOf(doc, v);
+      const short = str(v);
+      const source = str(get(v, "source"));
+      const m = short !== undefined ? readVolume(short, loc) : source && str(get(v, "type")) === "bind" ? { source, readOnly: bool(get(v, "read_only")) === true, loc } : undefined;
+      if (m) s.mounts.push(m);
+    }
+    const privileged = get(node, "privileged");
+    if (privileged && bool(privileged) === true) s.isolationOff.push({ value: "privileged: true", loc: locOf(doc, privileged) });
+    for (const cap of toArgs(doc, get(node, "cap_add"))) if (/^(?:ALL|(?:CAP_)?SYS_ADMIN)$/i.test(cap.value)) s.isolationOff.push({ value: `cap_add: ${cap.value}`, loc: cap.loc });
+    const pid = get(node, "pid");
+    if (pid && str(pid) === "host") s.isolationOff.push({ value: "pid: host", loc: locOf(doc, pid) });
+    const network = get(node, "network_mode");
+    if (network && str(network) === "host") s.hostNetwork = locOf(doc, network);
+    if (get(node, "env_file")) s.unseenSettings = "an env file";
+    s.dev = /(?:^|[-_.])(?:dev|test|local|inspector|debug)(?:$|[-_.])/i.test(p.key) || /(?:dev|test|override|local)/i.test(doc.file.replace(/^.*\//, "").replace(/^docker-compose/, ""));
+    out.push(s);
+  }
+  return out;
+}
+
+// ------------------------------------------------------- Dockerfile, npm scripts
+
+export function extractDockerfile(doc: TextDoc): ServerDecl {
+  const info = readDockerfile(doc.text, (offset, path) => locAt(doc, offset, path));
+  const s = newServer("Dockerfile", "dockerfile", info.command[0]?.loc ?? locAt(doc, 0, ""));
+  s.settings.push(...info.env);
+  applyCommand(s, info.command);
+  s.container = true;
+  return s;
+}
+
+export function extractScripts(doc: TextDoc, root: TNode): ServerDecl[] {
+  const out: ServerDecl[] = [];
+  for (const p of props(get(root, "scripts"))) {
+    const line = str(p.value);
+    if (line === undefined) continue;
+    const loc = locAt(doc, p.offset, p.value.path);
+    for (const part of line.split(/&&|\|\||;|(?<!\|)\|(?!\|)|(?<!&)&(?!&)/)) {
+      const words = splitCommand(part).map((value) => ({ value, loc }));
+      if (words.length === 0) continue;
+      const s = newServer(`npm run ${p.key}`, "package-script", loc);
+      applyCommand(s, words);
+      s.dev = /dev|test|inspect|debug|watch|e2e|example|local|preview|demo|bench/i.test(p.key);
+      if (s.settings.length > 0 || s.container) out.push(s);
+    }
+  }
+  return out;
+}
+
+export { normalizeKey };

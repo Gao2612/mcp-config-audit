@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "shell": {
+      "command": "sudo",
+      "args": [
+        "acme-shell-mcp"
+      ],
+      "env": {
+        "ALLOWED_COMMANDS": "*",
+        "ALLOWED_DOMAINS": "*"
+      }
+    },
+    "deno": {
+      "command": "deno",
+      "args": [
+        "run",
+        "--allow-all",
+        "server.ts"
+      ]
+    }
+  }
+}
