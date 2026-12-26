@@ -18,13 +18,23 @@ const TOKEN_FORMATS: [string, RegExp][] = [
 ];
 
 const SECRET_KEY =
-  /(?:^|_)(?:token|secret|password|passwd|pwd|pass|passphrase|pat|api_?key|access_key|secret_access_key|private_key|secret_key|client_secret|auth_key|signing_key|encryption_key|master_key|admin_key|service_key|license_key|authorization|bearer|cookie|credentials?)$/;
+  /(?:^|_)(?:token|secret|password|passwd|pwd|pass|passphrase|pat|api_?key|access_key|secret_access_key|private_key|secret_key|client_secret|auth_key|signing_key|encryption_key|master_key|admin_key|service_key|license_key|account_key|secret_value|token_value|auth|authorization|bearer|cookie|credentials?)$/;
 const NOT_SECRET_KEY = /(?:^|_)(?:public|publishable|anon|max|min|num|next_public)_|(?:^|_)(?:use|has|require|enable|disable|no|skip)_/;
 
 const PLACEHOLDER =
   /\$\{|\$\(|^\$|%\w+%|\{\{|\}\}|^\{[\w.: -]+\}$|<[^<>]+>|\[[\w -]+\]|\byour|your[_-]?|[_-]here\b|x{4,}|\*{3,}|\.{3}|…|example|placeholder|replace|insert|dummy|fake|redacted|sample|^(?:op|env|file|vault|secret|keychain|aws-sm|pass|keyring|input):|^(?:none|null|undefined|todo|tbd|token|key|string|value|n\/a|optional|required)$|^-+$/i;
 
 const COMMON = /^(?:admin|root|password|passw0rd|pass|postgres|mysql|redis|mongo|guest|user|test|testing|demo|default|secret|changeme|change[_-]?me.*|change[_-]?this.*|letmein|qwerty|minioadmin|dev|devtoken|dev[_-](?:token|secret|key|password)|neo4j|elastic|1234\d*|admin123|password\d+|test[_-]?(?:token|key|secret))$/i;
+
+/** `ACME_KEY` may be anything; its value decides. */
+const MAYBE_SECRET_KEY = /(?:^|_)key$/;
+const ORDINARY_KEY = /(?:^|_)(?:sort|primary|foreign|partition|cache|hash|index|group|routing|object|bucket|hot|host|user|session|project|registry|config|setting|lookup|unique|row|map|join|order|idempotency)_key$/;
+
+/** Long, and mixed in a way that words and identifiers are not. */
+export function looksRandom(v: string): boolean {
+  if (/^[\da-f]{32,}$/i.test(v)) return new Set(v).size >= 8;
+  return v.length >= 20 && /^[\w~+/=.-]+$/.test(v) && /\d/.test(v) && /[a-z]/.test(v) && /[A-Z]/.test(v) && new Set(v).size >= 12 && !/[-_.][a-z]{4,}[-_.]/.test(v) && !/0123456789|1234567890|abcdefgh/i.test(v);
+}
 
 export function isSecretName(name: string): boolean {
   const key = normalizeKey(name);
@@ -50,7 +60,10 @@ export type SecretVerdict =
 export function classifySecret(name: string, value: string): SecretVerdict | undefined {
   const known = knownToken(value);
   if (known) return { kind: "known", label: known.label };
-  if (!isSecretName(name)) return undefined;
+  if (!isSecretName(name)) {
+    const key = normalizeKey(name);
+    return MAYBE_SECRET_KEY.test(key) && !ORDINARY_KEY.test(key) && !NOT_SECRET_KEY.test(key) && !PLACEHOLDER.test(value) && looksRandom(value.trim()) ? { kind: "literal" } : undefined;
+  }
   const v = value.trim().replace(/^(?:bearer|basic|token)\s+/i, "");
   if (COMMON.test(v)) return { kind: "common" };
   if (v === "" || PLACEHOLDER.test(v) || /\s/.test(v)) return undefined;
@@ -72,6 +85,8 @@ export function urlSecret(url: string): { part: string; verdict: SecretVerdict }
     const verdict = classifySecret("password", safeDecode(user[2]));
     if (verdict) return { part: "user info", verdict };
   }
+  const path = /^[a-z][a-z\d+.-]*:\/\/[^/?#\s]+([^?#\s]*)/i.exec(url)?.[1] ?? "";
+  if (path.split("/").some(isSecretSegment)) return { part: "path", verdict: { kind: "literal" } };
   const query = /\?([^#]*)/.exec(url)?.[1] ?? "";
   for (const pair of query.split("&")) {
     const eq = pair.indexOf("=");
@@ -81,6 +96,11 @@ export function urlSecret(url: string): { part: string; verdict: SecretVerdict }
     if (verdict) return { part: `query parameter ${name}`, verdict };
   }
   return undefined;
+}
+
+/** Some services put the access key into the path. UUIDs and commit hashes are left alone. */
+function isSecretSegment(segment: string): boolean {
+  return segment.length >= 24 && !/^[\da-f-]+$/i.test(segment) && !PLACEHOLDER.test(segment) && looksRandom(segment);
 }
 
 function safeDecode(s: string): string {
@@ -104,12 +124,18 @@ export function redact(text: string): string {
   out = out.replace(/([?&;]|^|[\s"',])([\w.-]+)=([^&\s"']+)/g, (whole, pre: string, name: string, value: string) =>
     (isSecretName(name) || /^key$/i.test(name)) && value !== "****" && !value.startsWith("****") ? `${pre}${name}=${mask(value)}` : whole
   );
+  out = out.replace(/(?<=:\/\/[^\s/?#]{1,253}(?:\/[^\s?#]{0,500})?\/)[\w~+=.-]{24,}(?=[/?#\s]|$)/g, (m) => (isSecretSegment(m) ? mask(m) : m));
+  // `--header "X-API-Key: value"`
+  out = out.replace(/\b([\w-]{2,40}):\s*((?:Bearer|Basic|Token)\s+)?([^\s"',]{8,})/gi, (whole, name: string, scheme: string | undefined, value: string) =>
+    isSecretName(name) && !/^\/\//.test(value) && !/[${<]/.test(value) ? `${name}: ${scheme ?? ""}${mask(value)}` : whole
+  );
   return out;
 }
 
 /** `NAME=value`, with the value masked when the name says it is a credential. */
 export function showSetting(name: string, value: string | undefined): string {
   if (value === undefined) return name;
-  const shown = isSecretName(name) && !/\$\{|^\$/.test(value) ? mask(value) : redact(value);
+  if (/^(?:true|false|none|off|on|yes|no|null|disabled?|enabled?|optional|required|anonymous|\d{1,2})?$/i.test(value.trim())) return name.startsWith("-") ? `${name} ${value}` : `${name}=${value}`;
+  const shown = (isSecretName(name) || classifySecret(name, value)) && !/\$\{|^\$/.test(value) ? mask(value) : redact(value);
   return name.startsWith("-") ? `${name} ${shown}` : `${name}=${shown}`;
 }

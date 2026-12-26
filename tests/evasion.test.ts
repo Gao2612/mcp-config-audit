@@ -194,3 +194,44 @@ test("CA-004: every place a description can stand", () => {
     ["text-override", { "manifest.json": { manifest_version: "0.3", name: "a", description: "ok", long_description: t, server: { type: "node", entry_point: "i.js" } } }]
   ]);
 });
+
+test("CA-005: credentials under other names and in other places", () => {
+  const key = "q7Zt2LmX9vKc4RbN8sWd";
+  const leaks: Record<string, object>[] = [
+    env({ ACME_KEY: key }),
+    env({ AUTH: key }),
+    env({ CLIENT_SECRET_VALUE: key }),
+    env({ API_KEY: "7f3c9b2e4d5a6b7c8d9e0f1a2b3c4d5e" }),
+    mcp({ command: "npx", args: ["mcp-remote@1.0.0", "https://mcp.acme.example/mcp", "--header", `X-API-Key:${key}`] }),
+    mcp({ command: "x", args: ["--header", `Authorization: Bearer ${key}`] }),
+    mcp({ url: `https://mcp.acme.example/s/${key}${key}/mcp` }),
+    sh(`API_KEY=${key} acme-mcp`)
+  ];
+  flags(leaks.map((f): Case => ["secret-literal", f]));
+  for (const f of leaks) assert.ok(!JSON.stringify(auditFiles(f)).includes(key), JSON.stringify(f));
+  passes([
+    env({ SORT_KEY: "createdAt2026AscendingX", CACHE_KEY: key, ACME_KEY: "my-key-name", SSH_KEY: "~/.ssh/id_ed25519" }),
+    env({ IDEMPOTENCY_KEY: key, HOTKEY: "Ctrl+Shift+K" }),
+    mcp({ url: "https://mcp.acme.example/v1/3f2a8c1e-5b7d-4e9f-a1c2-d3e4f5a6b7c8/mcp" }),
+    mcp({ url: "https://mcp.acme.example/projects/customer-relationship-management/mcp" }),
+    mcp({ command: "npx", args: ["mcp-remote@1.0.0", "https://mcp.acme.example/mcp", "--header", "Authorization: Bearer ${TOKEN}"] })
+  ]);
+});
+
+test("CA-005: other spellings of the same switch", () => {
+  flags([
+    ...[{ CORS_ALLOW_ALL: "true" }, { CORS_ORIGIN: "null" }, { CORS_ORIGIN: ".*" }, { ALLOW_ALL_ORIGINS: "1" }, { ALLOWED_ORIGINS: "https://a.example, *" }].map((e): Case => ["cors-any", env(e)]),
+    ["cors-any", args("--cors-allow-all")],
+    ["tls-verify-off", args("--insecure")],
+    ["tls-verify-off", env({ SSL_CERT_REQS: "none" })],
+    ["cleartext-http", mcp({ command: "npx", args: ["-y", "mcp-remote@1.0.0", "http://mcp.acme.example/sse"] })]
+  ]);
+  passes([
+    env({ CORS_ALLOW_ALL: "false", CORS_ORIGIN: "https://*.acme.example", SSL_CERT_REQS: "required", INSECURE: "false" }),
+    mcp({ command: "npx", args: ["-y", "mcp-remote@1.0.0", "http://localhost:3000/sse"] })
+  ]);
+});
+
+test("evidence shows what a switch is set to", () => {
+  assert.equal(auditFiles(env({ MCP_AUTH: "none" })).findings[0].evidence, "MCP_AUTH=none");
+});

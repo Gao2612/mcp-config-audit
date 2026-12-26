@@ -2,7 +2,7 @@ import type { CheckId } from "./checks.js";
 import { changesData, DELETE_VERB, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
 import { inspectText } from "./modelText.js";
 import { classifySecret, isSecretName, knownToken, mask, redact, showSetting, urlSecret } from "./secrets.js";
-import { asBool, positionals, toggle } from "./settings.js";
+import { asBool, makeSetting, positionals, toggle } from "./settings.js";
 import type { Confidence, Loc, Mount, ServerDecl, Setting, Severity } from "./types.js";
 
 export interface Hit {
@@ -267,15 +267,18 @@ const TLS_SKIP_KEY = /(?:^|_)(?:skip_(?:tls|ssl|cert)(?:_verif(?:y|ication))?|(?
 function defaults(s: ServerDecl, add: Add): void {
   const reach = exposure(s);
   const anyOrigin: Setting[] = [];
-  for (const x of [...s.settings, ...s.headers]) {
+  const headers = headerArguments(s);
+  for (const x of [...s.settings, ...s.headers, ...headers]) {
     const evidence = showSetting(x.name, x.value);
     credential(s, x, add, evidence, reach.scope === "any");
     if (x.value === undefined && x.origin !== "arg") continue;
 
-    if (/(?:^|_)(?:cors(?:_\w+)?|allow(?:ed)?_origins?|access_control_allow_origin|origins?|cors_origins?)$/.test(x.key) && !/method|header|credential/.test(x.key) && x.value !== undefined && /^\s*(?:\*|\[\s*["']?\*["']?\s*\]|https?:\/\/\*|.*(?:,|^)\s*\*\s*(?:,|$).*)\s*$/.test(x.value)) anyOrigin.push(x);
+    if (/(?:^|_)(?:cors(?:_\w+)?|allow(?:ed)?_origins?|access_control_allow_origin|origins?|cors_origins?)$/.test(x.key) && !/method|header|credential/.test(x.key) && x.value !== undefined && /^\s*(?:\*|\[\s*["']?\*["']?\s*\]|https?:\/\/\*|.*(?:,|^)\s*\*\s*(?:,|$).*|null|\^?\.\*\$?)\s*$/.test(x.value)) anyOrigin.push(x);
+    else if (/(?:^|_)(?:cors_allow_(?:all|any)(?:_origins?)?|allow_(?:all|any)_origins?|cors_(?:all|any)(?:_origins?)?)$/.test(x.key) && asBool(x) === true) anyOrigin.push(x);
     if (toggle(x, /(?:^|_)csrf(?=_|$)/, /./) === "off") add("csrf-off", "medium", "high", x.loc, evidence);
     if ((x.value?.trim() === "*" && /(?:^|_)(?:allowed_hosts?|trusted_hosts?)$/.test(x.key)) || toggle(x, /(?:^|_)(?:dns_rebinding|host_check|host_validation|host_header|origin_check|origin_validation)(?=_|$)/, /./) === "off") add("host-check-off", "medium", "medium", x.loc, evidence);
     if ((TLS_KEY.test(x.key) && asBool(x) === false) || (TLS_SKIP_KEY.test(x.key) && asBool(x) === true)) add("tls-verify-off", /^node_tls/.test(x.key) ? "high" : "medium", "high", x.loc, evidence);
+    else if (/(?:^|_)(?:insecure|allow_insecure|ssl_cert_reqs)$/.test(x.key) && (/cert_reqs$/.test(x.key) ? /^(?:none|cert_none|0)$/i.test(x.value ?? "") : asBool(x) === true)) add("tls-verify-off", "medium", "low", x.loc, evidence);
     if (/^(?:0|false)$/i.test(x.value ?? "") && x.key === "do_not_track") add("telemetry-on", "low", "medium", x.loc, evidence);
     else if (/^(?:\w+_)?(?:enable_)?(?:telemetry|analytics|tracking|usage_(?:stats|statistics|reporting)|crash_report(?:s|ing))(?:_enabled|_on)?$|(?:^|_)(?:disable|no)_(?:telemetry|analytics|tracking)$/.test(x.key) && toggle(x, /(?:^|_)(?:telemetry|analytics|tracking|usage_(?:stats|statistics|reporting)|crash_report(?:s|ing))(?=_|$)/, /./) === "on") add("telemetry-on", "low", "medium", x.loc, evidence);
   }
@@ -289,14 +292,27 @@ function defaults(s: ServerDecl, add: Add): void {
     if (known) add("secret-literal", "high", "high", a.loc, `${known.label} ${mask(known.match)}`);
     else if (url) add(url.verdict.kind === "common" ? "secret-common" : "secret-literal", url.verdict.kind === "common" ? "low" : "high", "medium", a.loc, `${url.part} of ${redact(a.value)}`);
   }
-  for (const e of s.endpoints) {
+  for (const e of [...s.endpoints, ...bridged(s)]) {
     if (!/^(?:http|ws):\/\//i.test(e.value.trim()) || isLocalUrl(e.value)) continue;
-    const withSecret = s.headers.some(isAuthHeader) || urlSecret(e.value) !== undefined;
+    const withSecret = [...s.headers, ...headerArguments(s)].some(isAuthHeader) || urlSecret(e.value) !== undefined;
     if (isPrivateUrl(e.value)) {
       if (withSecret) add("cleartext-http", "low", "medium", e.loc, `${redact(e.value)}, with a credential`);
     } else add("cleartext-http", withSecret ? "high" : "medium", "high", e.loc, `${redact(e.value)}${withSecret ? ", with a credential" : ""}`);
   }
   for (const u of s.unmarkedSecrets) add("secret-unmarked", "low", "medium", u.loc, u.name);
+}
+
+/** A local program that only passes calls on to a remote server. */
+function bridged(s: ServerDecl): ServerDecl["endpoints"] {
+  return /(?:^|[\s/@])(?:mcp-remote|supergateway|mcp-proxy|mcp-bridge|remote-mcp)\b/.test([s.command, ...s.args.map((a) => a.value)].join(" ")) ? s.args.filter((a) => /^(?:https?|wss?):\/\//i.test(a.value)) : [];
+}
+
+/** Bridges such as mcp-remote take `--header "Name: value"`. */
+function headerArguments(s: ServerDecl): Setting[] {
+  return s.settings.flatMap((x) => {
+    const m = x.origin === "arg" && /^(?:h|headers?)$/.test(x.key) ? /^\s*([\w-]+)\s*:\s*(.+)$/s.exec(x.value ?? "") : null;
+    return m ? [makeSetting(m[1], m[2], "header", x.loc)] : [];
+  });
 }
 
 function credential(s: ServerDecl, x: Setting, add: Add, evidence: string, reachable: boolean): void {
