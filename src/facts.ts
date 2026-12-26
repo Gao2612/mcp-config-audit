@@ -1,14 +1,26 @@
 import { isSecretName } from "./secrets.js";
-import { addressScope, asBool, listenSettings, networkTransport, stdioTransport, toggle, type AddressScope } from "./settings.js";
+import { addressScope, asBool, listenSettings, makeSetting, networkTransport, positionals, stdioTransport, toggle, type AddressScope } from "./settings.js";
 import type { Loc, ServerDecl, Setting, ToolDecl } from "./types.js";
 
 /** Words that may stand next to `auth` when a setting is about this server's own check. */
 const AUTH_CONTEXT = /^(?:mcp|fastmcp|server|http|sse|api|proxy|gateway|inspector|transport|bearer|token|key|client|streamable|local|request|requests|session)$/;
 const AUTH_WORD = /(?:^|_)(?:auth|authentication|authorization|authn)(?=_|$)/;
 
-export function authSwitch(s: Setting): "on" | "off" | undefined {
-  const t = toggle(s, AUTH_WORD, AUTH_CONTEXT);
+/** Words from the server's own name, so `ACME_AUTH=off` counts for acme-mcp and `KAFKA_AUTH=off` does not. */
+export function ownWords(s: ServerDecl): Set<string> {
+  const text = `${s.name} ${s.command ?? ""} ${s.args.filter((a) => !a.value.startsWith("-")).slice(0, 3).map((a) => a.value).join(" ")}`;
+  return new Set(text.toLowerCase().split(/[^a-z\d]+/).filter((w) => w.length > 2));
+}
+
+const NO_WORDS = new Set<string>();
+
+export function authSwitch(s: Setting, own: Set<string> = NO_WORDS): "on" | "off" | undefined {
+  const t = toggle(s, AUTH_WORD, { test: (w: string) => AUTH_CONTEXT.test(w) || own.has(w) });
   if (t) return t;
+  if (/^(?:(?:mcp|fastmcp|server|http|sse|api|proxy|gateway)_)*(?:(?:require|enforce|check|verify)_(?:token|api_?key|bearer|login|password)|(?:token|api_?key|bearer|login|password)_(?:required|check))$/.test(s.key)) {
+    const b = asBool(s);
+    if (b !== undefined) return b ? "on" : "off";
+  }
   if (AUTH_WORD.test(s.key) && /^(?:(?:mcp|fastmcp|server|http|sse|api|proxy|gateway|transport)_)*(?:auth|authentication)(?:_(?:type|mode|method|provider|strategy|scheme))?$/.test(s.key) && s.value !== undefined) {
     if (/^(?:none|disabled?|off|anonymous|no[-_]?auth|noauth|public)$/i.test(s.value.trim())) return "off";
     if (/^(?:oauth2?|bearer|token|jwt|basic|oidc|api[-_]?key|github|google|azure|auth0|workos|clerk)\b/i.test(s.value.trim())) return "on";
@@ -46,7 +58,12 @@ export interface Exposure {
 }
 
 export function listens(s: ServerDecl): { setting: Setting; scope: AddressScope }[] {
-  return stdioTransport(s.settings) ? [] : listenSettings(s.settings);
+  if (stdioTransport(s.settings)) return [];
+  // An address and port on their own can only be where to listen.
+  const bare = positionals(s.args)
+    .filter((a) => /^(?:0\.0\.0\.0|\[::\]|\*):\d+$/.test(a.value))
+    .map((a) => ({ setting: makeSetting("address", a.value, "arg", a.loc), scope: "any" as const }));
+  return [...listenSettings(s.settings), ...bare];
 }
 
 export function openPublishes(s: ServerDecl): ServerDecl["publishes"] {

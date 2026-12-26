@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CHECKS } from "./checks.js";
 import { readBundleManifest } from "./bundle.js";
-import { extractCompose, extractDockerfile, extractScripts, extractServers, isComposeFile } from "./extract.js";
+import { expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, isComposeFile } from "./extract.js";
 import { evaluate } from "./rules.js";
 import { parseToml } from "./toml.js";
 import { parseJson, parseYaml, type ParsedDoc, props, makeDoc } from "./tree.js";
@@ -42,6 +42,7 @@ export function audit(options: AuditOptions): AuditResult {
   for (const file of files) {
     const found = readFile(file, toRelative(base, file), single, projects, unread);
     if (found.length === 0) continue;
+    for (const s of found) expandNested(s);
     servers.push(...found);
     audited.push({ file: found[0].loc.file, kinds: [...new Set(found.map((s) => s.kind))], servers: [...new Set(found.map((s) => s.name))] });
   }

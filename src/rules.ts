@@ -1,5 +1,5 @@
 import type { CheckId } from "./checks.js";
-import { changesData, DELETE_VERB, describe, exposure, inboundAuth, authSwitch, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
+import { changesData, DELETE_VERB, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
 import { inspectText } from "./modelText.js";
 import { classifySecret, isSecretName, knownToken, mask, redact, showSetting, urlSecret } from "./secrets.js";
 import { asBool, positionals, toggle } from "./settings.js";
@@ -46,7 +46,8 @@ export function evaluate(s: ServerDecl): Hit[] {
 
 function authentication(s: ServerDecl, add: Add): void {
   const reach = exposure(s);
-  const off = s.settings.filter((x) => authSwitch(x) === "off");
+  const own = ownWords(s);
+  const off = s.settings.filter((x) => authSwitch(x, own) === "off");
   const strong = s.tools.some((t) => runsFreeText(t)) || s.isolationOff.length > 0 || s.mounts.some(isDockerSocket);
   for (const x of off) {
     // The inspector proxy starts processes, and a web page can reach it on localhost.
@@ -142,8 +143,9 @@ const FILE_SERVER = /(?:^|[^a-z])(?:file-?system|files?|fs|desktop-?commander|ri
 
 function scope(s: ServerDecl, add: Add): void {
   folders(s, add);
-  for (const o of s.isolationOff) add("isolation-off", "high", "high", o.loc, o.value);
-  if (s.command && /^(?:sudo|doas)$/.test(s.command)) add("runs-as-root", "high", "high", s.loc, s.command);
+  // Without its filter a container still has its own files and network, unlike a privileged one.
+  for (const o of s.isolationOff) add("isolation-off", /unconfined|label/i.test(o.value) ? "medium" : "high", "high", o.loc, o.value);
+  if (s.elevated) add("runs-as-root", "high", "high", s.elevated, "sudo");
 
   for (const x of s.settings) {
     if (x.origin === "header") continue;

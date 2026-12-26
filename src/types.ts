@@ -118,6 +118,8 @@ export interface ServerDecl {
   trustAll: Loc | undefined;
   publishes: Publish[];
   mounts: Mount[];
+  /** Where the start command asks for root. */
+  elevated: Loc | undefined;
   /** Container options that remove isolation, such as `--privileged`. */
   isolationOff: Arg[];
   hostNetwork: Loc | undefined;

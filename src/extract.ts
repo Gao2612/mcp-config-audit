@@ -1,4 +1,4 @@
-import { readContainerRun, readDockerfile, readPort, readVolume, splitCommand, unwrapShell } from "./container.js";
+import { isUnconfined, readContainerRun, readDockerfile, readPort, readVolume, splitCommand, unwrapShell } from "./container.js";
 import { isSecretName } from "./secrets.js";
 import { makeSetting, normalizeKey, settingsFromArgs } from "./settings.js";
 import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, type TProp } from "./tree.js";
@@ -23,6 +23,7 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     publishes: [],
     mounts: [],
     isolationOff: [],
+    elevated: undefined,
     hostNetwork: undefined,
     container: false,
     unseenSettings: undefined,
@@ -162,6 +163,21 @@ function fromEntry(doc: TextDoc, name: string, loc: Loc, node: TNode): ServerDec
   return s;
 }
 
+const SHELL_STEP = /^(?:cd|echo|mkdir|sleep|set|source|\.|true|printf|test|wait|trap)$/;
+
+/** One command line can start several programs: `cd /srv && server --port 1`. */
+function splitChain(words: string[]): string[][] {
+  const parts: string[][] = [[]];
+  for (const w of words) {
+    if (/^(?:&&|\|\||;|\||&)$/.test(w)) parts.push([]);
+    else if (w.length > 1 && w.endsWith(";")) {
+      parts[parts.length - 1].push(w.slice(0, -1));
+      parts.push([]);
+    } else parts[parts.length - 1].push(w);
+  }
+  return parts.map((p) => (p[0] === "export" ? p.slice(1) : p)).filter((p) => p.length > 0 && !SHELL_STEP.test(p[0]));
+}
+
 /** Takes launcher and container options off the command, and reads settings from both parts. */
 export function applyCommand(s: ServerDecl, words: Arg[]): void {
   if (s.launch.length === 0) s.launch = words;
@@ -178,6 +194,13 @@ export function applyCommand(s: ServerDecl, words: Arg[]): void {
   }
   if (rest.length === 0) return;
   s.command ??= rest[0].value;
+  if (/^(?:sudo|doas)$/.test(rest[0].value)) {
+    s.elevated ??= rest[0].loc;
+    let i = 1;
+    while (i < rest.length && rest[i].value.startsWith("-")) i += /^-[ug]$/.test(rest[i].value) ? 2 : 1;
+    applyCommand(s, rest.slice(i));
+    return;
+  }
   const program = rest[0].value.replace(/^.*[\\/]/, "").replace(/\.(?:exe|cmd)$/i, "");
   if (/^(?:docker|podman|nerdctl)$/.test(program)) {
     const run = readContainerRun(rest.slice(1));
@@ -195,11 +218,20 @@ export function applyCommand(s: ServerDecl, words: Arg[]): void {
   }
   const inner = unwrapShell(rest.map((a) => a.value));
   if (inner.length !== rest.length || inner[0] !== rest[0].value) {
-    applyCommand(s, inner.map((value) => ({ value, loc: rest[2]?.loc ?? rest[0].loc })));
+    const loc = rest[2]?.loc ?? rest[0].loc;
+    for (const part of splitChain(inner)) applyCommand(s, part.map((value) => ({ value, loc })));
     return;
   }
   s.args.push(...rest.slice(1));
   s.settings.push(...settingsFromArgs(rest.slice(1)));
+}
+
+/** `UVICORN_ARGS="--host 0.0.0.0"` is a command line inside a variable. */
+export function expandNested(s: ServerDecl): void {
+  for (const x of [...s.settings]) {
+    if (x.origin === "header" || !x.value || !/(?:^|_)(?:args|arguments|opts|options|flags|cmd|command)$/.test(x.key) || !/^\s*--?[A-Za-z]/.test(x.value)) continue;
+    s.settings.push(...settingsFromArgs(splitCommand(x.value).map((value) => ({ value, loc: x.loc }))));
+  }
 }
 
 // ------------------------------------------------------------ registry manifest
@@ -499,7 +531,8 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean)
         const pub = readPort(short, loc);
         if (pub) s.publishes.push(pub);
       } else if (get(port, "published")) {
-        s.publishes.push({ address: str(get(port, "host_ip")), spec: `${str(get(port, "published"))}:${str(get(port, "target"))}`, loc });
+        const target = str(get(port, "target"));
+        s.publishes.push({ address: str(get(port, "host_ip")), spec: `${str(get(port, "published")) ?? "?"}${target === undefined ? "" : `:${target}`}`, loc });
       }
     }
     for (const v of items(get(node, "volumes"))) {
@@ -512,6 +545,7 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean)
     const privileged = get(node, "privileged");
     if (privileged && bool(privileged) === true) s.isolationOff.push({ value: "privileged: true", loc: locOf(doc, privileged) });
     for (const cap of toArgs(doc, get(node, "cap_add"))) if (/^(?:ALL|(?:CAP_)?SYS_ADMIN)$/i.test(cap.value)) s.isolationOff.push({ value: `cap_add: ${cap.value}`, loc: cap.loc });
+    for (const o of toArgs(doc, get(node, "security_opt"))) if (isUnconfined(o.value)) s.isolationOff.push({ value: `security_opt: ${o.value}`, loc: o.loc });
     const pid = get(node, "pid");
     if (pid && str(pid) === "host") s.isolationOff.push({ value: "pid: host", loc: locOf(doc, pid) });
     const network = get(node, "network_mode");
