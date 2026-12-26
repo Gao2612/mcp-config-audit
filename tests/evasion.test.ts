@@ -235,6 +235,8 @@ test("CA-005: other spellings of the same switch", () => {
 
 test("CA-005: a readable default is not a leaked key", () => {
   for (const v of ["acme-dev-secret-for-local-use-1234", "token-CHANGE-ME-please-32chars", "changeme"]) assert.deepEqual(checks(auditFiles(env({ JWT_SECRET: v }))), ["secret-common:low"], v);
+  assert.deepEqual(checks(auditFiles(env({ DB_PASSWORD: "correct-horse-battery-staple" }))), ["secret-literal:high"]);
+  assert.deepEqual(checks(auditFiles(env({ API_TOKEN: "your-api-token" }))), []);
   assert.deepEqual(checks(auditFiles({ "server-card.json": { serverInfo: { name: "x" }, authentication: { required: false }, tools: [{ name: "a", description: "b", inputSchema: {} }] } })), ["remote-auth-undeclared:low"]);
 });
 
