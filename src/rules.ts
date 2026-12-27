@@ -288,7 +288,8 @@ function defaults(s: ServerDecl, add: Add): void {
     if (toggle(x, /(?:^|_)csrf(?=_|$)/, /./) === "off") add("csrf-off", "medium", "high", x.loc, evidence);
     if ((x.value?.trim() === "*" && /(?:^|_)(?:allowed_hosts?|trusted_hosts?)$/.test(x.key)) || toggle(x, /(?:^|_)(?:dns_rebinding|host_check|host_validation|host_header|origin_check|origin_validation)(?=_|$)/, /./) === "off") add("host-check-off", "medium", "medium", x.loc, evidence);
     if ((TLS_KEY.test(x.key) && asBool(x) === false) || (TLS_SKIP_KEY.test(x.key) && asBool(x) === true)) add("tls-verify-off", /^node_tls/.test(x.key) ? "high" : "medium", "high", x.loc, evidence);
-    else if (/(?:^|_)(?:insecure|allow_insecure|ssl_cert_reqs)$/.test(x.key) && (/cert_reqs$/.test(x.key) ? /^(?:none|cert_none|0)$/i.test(x.value ?? "") : asBool(x) === true)) add("tls-verify-off", "medium", "low", x.loc, evidence);
+    // Telemetry usually goes to a collector next door, without TLS on purpose.
+    else if (!/^otel_/.test(x.key) && /(?:^|_)(?:insecure|allow_insecure|ssl_cert_reqs)$/.test(x.key) && (/cert_reqs$/.test(x.key) ? /^(?:none|cert_none|0)$/i.test(x.value ?? "") : asBool(x) === true)) add("tls-verify-off", "medium", "low", x.loc, evidence);
     if (/^(?:0|false)$/i.test(x.value ?? "") && x.key === "do_not_track") add("telemetry-on", "low", "medium", x.loc, evidence);
     else if (/^(?:\w+_)?(?:enable_)?(?:telemetry|analytics|tracking|usage_(?:stats|statistics|reporting)|crash_report(?:s|ing))(?:_enabled|_on)?$|(?:^|_)(?:disable|no)_(?:telemetry|analytics|tracking)$/.test(x.key) && toggle(x, /(?:^|_)(?:telemetry|analytics|tracking|usage_(?:stats|statistics|reporting)|crash_report(?:s|ing))(?=_|$)/, /./) === "on") add("telemetry-on", "low", "medium", x.loc, evidence);
   }

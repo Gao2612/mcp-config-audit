@@ -135,3 +135,8 @@ test("CA-001: a socket does not hide a network listener beside it", () => {
   }
   assert.deepEqual(run(["--ipc", "acme"]), []);
 });
+
+test("CA-005: telemetry without TLS is not a certificate check switched off", () => {
+  assert.deepEqual(checks(auditFiles(mcp({ command: "x", env: { OTEL_EXPORTER_OTLP_INSECURE: "true" } }))), []);
+  assert.deepEqual(checks(auditFiles(mcp({ command: "x", env: { ACME_INSECURE: "true" } }))), ["tls-verify-off:medium"]);
+});
