@@ -101,3 +101,42 @@ test("CA-001: a bridge to a remote server does not listen", () => {
   assert.deepEqual(checks(auditFiles(mcp({ command: "uvx", args: ["mcp-proxy", "--transport", "streamablehttp", "https://mcp.example.com/mcp"] }))), []);
   assert.deepEqual(run("--transport", "streamable-http"), ["no-auth-network:low"]);
 });
+
+test("a Unix socket or named pipe is local, not a network port", () => {
+  const run = (server: object): string[] => checks(auditFiles(mcp(server)));
+  for (const args of [
+    ["--transport", "http", "--socket", "/tmp/mcp.sock"],
+    ["--transport", "http", "--uds", "/tmp/mcp.sock"],
+    ["--transport", "http", "--unix-socket", "/tmp/mcp.sock"],
+    ["--transport", "http", "--listen", "unix:/tmp/mcp.sock"],
+    ["--transport", "http", "--host", "unix:///tmp/mcp.sock"],
+    ["--transport", "http", "--bind", "@/tmp/mcp.sock"],
+    ["--transport", "http", "--pipe", String.raw`\\.\pipe\mcp`]
+  ]) assert.deepEqual(run({ command: "x", args }), [], args.join(" "));
+  assert.deepEqual(run({ command: "x", args: ["--transport", "http"], env: { MCP_SOCKET_PATH: "/tmp/mcp.sock" } }), []);
+  // Auth explicitly off on a socket is still worth a note, at loopback weight.
+  assert.deepEqual(run({ command: "x", args: ["--transport", "http", "--socket", "/tmp/mcp.sock", "--no-auth"] }), ["auth-disabled:medium"]);
+  // A socket beside a wide bind does not hide the bind, and a database socket is not a listener.
+  assert.deepEqual(run({ command: "x", args: ["--transport", "http", "--socket", "/tmp/mcp.sock", "--host", "0.0.0.0"] }), ["bind-all:high", "no-auth-exposed:high"]);
+  assert.deepEqual(run({ command: "x", args: ["--transport", "http"], env: { MYSQL_SOCKET: "/tmp/mysql.sock" } }), ["no-auth-network:low"]);
+});
+
+test("CA-001: a socket does not hide a network listener beside it", () => {
+  const run = (args: string[], env = {}): string[] => checks(auditFiles(mcp({ command: "x", args: ["--transport", "http", ...args], env })));
+  for (const [args, env] of [
+    [["--socket", "/var/run/docker.sock"], {}],
+    [["--port", "8000", "--socket", "/tmp/mcp.sock"], {}],
+    [["--host", "192.168.1.5", "--socket", "/tmp/mcp.sock"], {}],
+    [["--ipc", "false"], {}],
+    [[], { MCP_PIPE: "0" }]
+  ] as [string[], object][]) {
+    assert.deepEqual(run(args, env), ["no-auth-network:low"], args.join(" "));
+    assert.deepEqual(run([...args, "--no-auth"], env), ["auth-disabled:high"], args.join(" "));
+  }
+  assert.deepEqual(run(["--ipc", "acme"]), []);
+});
+
+test("CA-005: telemetry without TLS is not a certificate check switched off", () => {
+  assert.deepEqual(checks(auditFiles(mcp({ command: "x", env: { OTEL_EXPORTER_OTLP_INSECURE: "true" } }))), []);
+  assert.deepEqual(checks(auditFiles(mcp({ command: "x", env: { ACME_INSECURE: "true" } }))), ["tls-verify-off:medium"]);
+});

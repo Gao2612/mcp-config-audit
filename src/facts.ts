@@ -34,7 +34,7 @@ export function authSwitch(s: Setting, own: Set<string> = NO_WORDS): "on" | "off
 
 /** A credential callers have to present, as opposed to one the server uses elsewhere. */
 const INBOUND = /^(?:(?:mcp|fastmcp|server|http|sse|proxy|gateway|access|admin|inbound|client|app|my|the)_)*(?:auth_token|auth_key|auth_secret|bearer_token|bearer|token|api_?key|api_?keys|api_?token|password|secret|shared_secret|auth_password|basic_auth|access_token|access_key|secret_key|jwt_secret|jwt_signing_key|auth_tokens?)$/;
-const INBOUND_ANY = /(?:^|_)mcp_(?:\w+_)?(?:token|api_?key|auth_?key|access_?key|secret|password)$|(?:^|_)(?:oauth|oidc|jwks|jwt|introspection|auth0|authkit|workos|keycloak|clerk|cognito)(?:_|$)|(?:^|_)(?:session|cookie|better_auth|next_?auth)_secret$|(?:^|_)(?:auth|issuer)_(?:url|issuer|server|domain|audience|provider)s?$|^(?:issuer|allowed_(?:users|emails|tokens|api_keys))$/;
+const INBOUND_ANY = /^supergateway_api_key$|(?:^|_)mcp_(?:\w+_)?(?:token|api_?key|auth_?key|access_?key|secret|password)$|(?:^|_)(?:oauth|oidc|jwks|jwt|introspection|auth0|authkit|workos|keycloak|clerk|cognito)(?:_|$)|(?:^|_)(?:session|cookie|better_auth|next_?auth)_secret$|(?:^|_)(?:auth|issuer)_(?:url|issuer|server|domain|audience|provider)s?$|^(?:issuer|allowed_(?:users|emails|tokens|api_keys))$/;
 
 export function inboundAuth(s: ServerDecl): Setting | undefined {
   return s.settings.find((x) => {
@@ -57,7 +57,7 @@ export function bridged(s: ServerDecl): ServerDecl["endpoints"] {
 
 export interface Exposure {
   /** `any`: other machines can reach it. `container`: only if the port is published. */
-  scope: "any" | "loopback" | "container" | "unknown" | "none";
+  scope: "any" | "loopback" | "local" | "container" | "unknown" | "none";
   /** What says so. */
   source: { loc: Loc; text: string } | undefined;
 }
@@ -91,6 +91,11 @@ export function exposure(s: ServerDecl): Exposure {
   if (any) return { scope: "any", source: { loc: any.setting.loc, text: describe(any.setting) } };
   const loop = found.find((l) => l.scope === "loopback");
   if (loop) return { scope: "loopback", source: { loc: loop.setting.loc, text: describe(loop.setting) } };
+  // A socket or pipe on this machine is not a network port, even with an HTTP transport over it.
+  const local = found.find((l) => l.scope === "local");
+  // A port or a network address beside it is where it listens; the socket is then something else, or not the only way in.
+  const beside = found.some((l) => l.scope === "other") || s.settings.some((x) => /^(?:(?:mcp|fastmcp|server|http|sse|web|app|listen)_)*port$/.test(x.key) && /^\d+$/.test(x.value?.trim() ?? ""));
+  if (local && !beside) return { scope: "local", source: { loc: local.setting.loc, text: describe(local.setting) } };
   const transport = networkTransport(s.settings);
   // `mcp-proxy --transport http https://…` names the way to the remote server.
   if (transport && bridged(s).length === 0) return { scope: "unknown", source: { loc: transport.loc, text: describe(transport) } };
