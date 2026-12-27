@@ -140,3 +140,26 @@ test("CA-005: telemetry without TLS is not a certificate check switched off", ()
   assert.deepEqual(checks(auditFiles(mcp({ command: "x", env: { OTEL_EXPORTER_OTLP_INSECURE: "true" } }))), []);
   assert.deepEqual(checks(auditFiles(mcp({ command: "x", env: { ACME_INSECURE: "true" } }))), ["tls-verify-off:medium"]);
 });
+
+test("CA-005: the login a public demo server gives to everyone is not a leak", () => {
+  const demo = "neo4j+s://demo.neo4jlabs.com";
+  const run = (env: object, args: string[] = []): string[] => checks(auditFiles(mcp({ command: "mcp-neo4j-cypher", args, env })));
+  const login = (uri: string, user: string, password: string): string[] => run({ NEO4J_URI: uri, NEO4J_USERNAME: user, NEO4J_PASSWORD: password });
+  for (const uri of [demo, `${demo}:7687`, "demo.neo4jlabs.com", `${demo}/`]) assert.deepEqual(login(uri, "recommendations", "recommendations"), [], uri);
+  assert.deepEqual(run({}, ["--db-url", demo, "--username", "recommendations", "--password", "recommendations"]), []);
+  assert.deepEqual(run({ NEO4J_URI: "neo4j+s://recommendations:recommendations@demo.neo4jlabs.com" }), []);
+  assert.deepEqual(run({}, ["neo4j+s://recommendations:recommendations@demo.neo4jlabs.com"]), []);
+
+  // The same words on another host, also one that tries to look like it.
+  for (const uri of ["neo4j+s://db.acme.dev", "neo4j+s://demo.acme.dev", "neo4j+s://demo.neo4jlabs.com.acme.dev", `${demo}@acme.dev`, `${demo}\\@acme.dev`, `${demo},acme.dev`, "neo4j+s://acme.dev/demo.neo4jlabs.com", "neo4j+s://acme.dev?x=demo.neo4jlabs.com", "${NEO4J_URI}", ""]) assert.deepEqual(login(uri, "recommendations", "recommendations"), ["secret-literal:high"], uri);
+  // Another password on the demo server, and one that only has the word in it.
+  assert.deepEqual(login(demo, "recommendations", "Tr0ub4dor-horse"), ["secret-literal:high"]);
+  assert.deepEqual(login(demo, "admin", "recommendations"), ["secret-literal:high"]);
+  assert.deepEqual(login("neo4j+s://db.acme.dev", "demo-user", "demoTr0ub4dor"), ["secret-literal:high"]);
+  assert.deepEqual(run({ NEO4J_URI: demo, NEO4J_PASSWORD: "recommendations" }), ["secret-literal:high"]);
+  // A second credential beside it, for something else or for the same name.
+  assert.deepEqual(run({ NEO4J_URI: demo, NEO4J_USERNAME: "recommendations", NEO4J_PASSWORD: "recommendations", PG_HOST: "db.acme.dev", PG_USERNAME: "recommendations", PG_PASSWORD: "recommendations" }), ["secret-literal:high"]);
+  assert.deepEqual(run({ NEO4J_URI: demo, NEO4J_URL: "neo4j://db.acme.dev", NEO4J_USERNAME: "recommendations", NEO4J_PASSWORD: "recommendations" }), ["secret-literal:high"]);
+  assert.deepEqual(run({ NEO4J_URI: "neo4j+s://recommendations:recommendations@db.acme.dev" }), ["secret-literal:high"]);
+  assert.deepEqual(run({ NEO4J_URI: "neo4j+s://recommendations:Tr0ub4dorhorse@demo.neo4jlabs.com" }), ["secret-literal:high"]);
+});

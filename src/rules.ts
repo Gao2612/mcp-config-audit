@@ -1,6 +1,7 @@
 import type { CheckId } from "./checks.js";
 import { bridged, changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
 import { unwrapShell } from "./container.js";
+import { isPublicPassword, isPublicUrl } from "./demo.js";
 import { inspectText } from "./modelText.js";
 import { classifySecret, isSecretName, knownToken, mask, redact, showSetting, urlSecret } from "./secrets.js";
 import { asBool, makeSetting, positionals, toggle } from "./settings.js";
@@ -299,7 +300,7 @@ function defaults(s: ServerDecl, add: Add): void {
   // The value of a flag was looked at above; this covers words that stand alone.
   for (const a of [...positionals(s.args), ...s.endpoints]) {
     const known = knownToken(a.value);
-    const url = urlSecret(a.value);
+    const url = isPublicUrl(a.value) ? undefined : urlSecret(a.value);
     if (known) add("secret-literal", "high", "high", a.loc, `${known.label} ${mask(known.match)}`);
     else if (url) add(url.verdict.kind === "common" ? "secret-common" : "secret-literal", url.verdict.kind === "common" ? "low" : "high", "medium", a.loc, `${url.part} of ${redact(a.value)}`);
   }
@@ -323,7 +324,7 @@ function headerArguments(s: ServerDecl): Setting[] {
 }
 
 function credential(s: ServerDecl, x: Setting, add: Add, evidence: string, reachable: boolean): void {
-  if (x.value === undefined) return;
+  if (x.value === undefined || isPublicPassword(s.settings, x) || isPublicUrl(x.value)) return;
   const url = /^[a-z][a-z\d+.-]*:\/\//i.test(x.value) ? urlSecret(x.value) : undefined;
   const verdict = classifySecret(x.name, x.value) ?? url?.verdict;
   if (!verdict) return;
