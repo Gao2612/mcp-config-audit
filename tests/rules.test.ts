@@ -163,3 +163,10 @@ test("CA-005: the login a public demo server gives to everyone is not a leak", (
   assert.deepEqual(run({ NEO4J_URI: "neo4j+s://recommendations:recommendations@db.acme.dev" }), ["secret-literal:high"]);
   assert.deepEqual(run({ NEO4J_URI: "neo4j+s://recommendations:Tr0ub4dorhorse@demo.neo4jlabs.com" }), ["secret-literal:high"]);
 });
+
+test("CA-006: moving the mouse is not moving a file", () => {
+  const tool = (name: string, description: string): string[] => checks(auditFiles({ "tools.json": { tools: [{ name, description, inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true } }] } }));
+  assert.deepEqual(tool("browser_hover", "Move the mouse over an element."), []);
+  assert.deepEqual(tool("archive", "Move the file to the archive."), ["readonly-mismatch:medium"]);
+  assert.deepEqual(tool("archive", "Moves the cursors table to the archive."), ["readonly-mismatch:medium"]);
+});

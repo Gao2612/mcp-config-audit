@@ -161,7 +161,7 @@ export function describedChange(t: ToolDecl): "delete" | "change" | undefined {
   // "Updates since a date" is a noun when the tool is called list_updates.
   if (LOOKUP_VERB.test(leadingVerb(t) ?? "")) return undefined;
   if (/^(?:permanently |irreversibly |immediately )?(?:deletes?|removes?|drops?|destroys?|purges?|wipes?|erases?|truncates?|uninstalls?|terminates?|kills?)\b/.test(start)) return "delete";
-  if (/^(?:writes?|overwrites?|updates?|modif(?:y|ies)|edits?|inserts?|renames?|moves?|uploads?|publishes|publish|deploys?|sends?|commits?|pushes|push|merges?|installs?|transfers?|pays?)\b/.test(start)) return "change";
+  if (/^(?:writes?|overwrites?|updates?|modif(?:y|ies)|edits?|inserts?|renames?|moves?(?! (?:the |your )?(?:mouse|cursor|pointer|camera|view)\b)|uploads?|publishes|publish|deploys?|sends?|commits?|pushes|push|merges?|installs?|transfers?|pays?)\b/.test(start)) return "change";
   return undefined;
 }
 
