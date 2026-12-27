@@ -1,5 +1,5 @@
 import type { CheckId } from "./checks.js";
-import { changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
+import { bridged, changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
 import { unwrapShell } from "./container.js";
 import { inspectText } from "./modelText.js";
 import { classifySecret, isSecretName, knownToken, mask, redact, showSetting, urlSecret } from "./secrets.js";
@@ -302,11 +302,6 @@ function defaults(s: ServerDecl, add: Add): void {
     } else add("cleartext-http", withSecret ? "high" : "medium", "high", e.loc, `${redact(e.value)}${withSecret ? ", with a credential" : ""}`);
   }
   for (const u of s.unmarkedSecrets) add("secret-unmarked", "low", "medium", u.loc, u.name);
-}
-
-/** A local program that only passes calls on to a remote server. */
-function bridged(s: ServerDecl): ServerDecl["endpoints"] {
-  return /(?:^|[\s/@])(?:mcp-remote|supergateway|mcp-proxy|mcp-bridge|remote-mcp)\b/.test([s.command, ...s.args.map((a) => a.value)].join(" ")) ? s.args.filter((a) => /^(?:https?|wss?):\/\//i.test(a.value)) : [];
 }
 
 /** Bridges such as mcp-remote take `--header "Name: value"`. */

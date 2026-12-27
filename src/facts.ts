@@ -34,7 +34,7 @@ export function authSwitch(s: Setting, own: Set<string> = NO_WORDS): "on" | "off
 
 /** A credential callers have to present, as opposed to one the server uses elsewhere. */
 const INBOUND = /^(?:(?:mcp|fastmcp|server|http|sse|proxy|gateway|access|admin|inbound|client|app|my|the)_)*(?:auth_token|auth_key|auth_secret|bearer_token|bearer|token|api_?key|api_?keys|api_?token|password|secret|shared_secret|auth_password|basic_auth|access_token|access_key|secret_key|jwt_secret|jwt_signing_key|auth_tokens?)$/;
-const INBOUND_ANY = /(?:^|_)mcp_(?:\w+_)?(?:token|api_?key|secret|password)$|(?:^|_)(?:oauth|oidc|jwks|jwt|introspection|auth0|authkit|workos|keycloak|clerk|cognito)(?:_|$)|(?:^|_)(?:session|cookie|better_auth|next_?auth)_secret$|(?:^|_)(?:auth|issuer)_(?:url|issuer|server|domain|audience|provider)s?$|^(?:issuer|allowed_(?:users|emails|tokens|api_keys))$/;
+const INBOUND_ANY = /(?:^|_)mcp_(?:\w+_)?(?:token|api_?key|auth_?key|access_?key|secret|password)$|(?:^|_)(?:oauth|oidc|jwks|jwt|introspection|auth0|authkit|workos|keycloak|clerk|cognito)(?:_|$)|(?:^|_)(?:session|cookie|better_auth|next_?auth)_secret$|(?:^|_)(?:auth|issuer)_(?:url|issuer|server|domain|audience|provider)s?$|^(?:issuer|allowed_(?:users|emails|tokens|api_keys))$/;
 
 export function inboundAuth(s: ServerDecl): Setting | undefined {
   return s.settings.find((x) => {
@@ -48,6 +48,11 @@ export function inboundAuth(s: ServerDecl): Setting | undefined {
 /** Credentials the server uses towards other services. Whoever can call its tools borrows them. */
 export function outboundCredentials(s: ServerDecl): string[] {
   return [...new Set(s.settings.filter((x) => x.origin === "env" && isSecretName(x.name) && !INBOUND.test(x.key) && !INBOUND_ANY.test(x.key)).map((x) => x.name))];
+}
+
+/** A local program that only passes calls on to a remote server. */
+export function bridged(s: ServerDecl): ServerDecl["endpoints"] {
+  return /(?:^|[\s/@])(?:mcp-remote|supergateway|mcp-proxy|mcp-bridge|remote-mcp)\b/.test([s.command, ...s.args.map((a) => a.value)].join(" ")) ? s.args.filter((a) => /^(?:https?|wss?):\/\//i.test(a.value)) : [];
 }
 
 export interface Exposure {
@@ -87,7 +92,8 @@ export function exposure(s: ServerDecl): Exposure {
   const loop = found.find((l) => l.scope === "loopback");
   if (loop) return { scope: "loopback", source: { loc: loop.setting.loc, text: describe(loop.setting) } };
   const transport = networkTransport(s.settings);
-  if (transport) return { scope: "unknown", source: { loc: transport.loc, text: describe(transport) } };
+  // `mcp-proxy --transport http https://…` names the way to the remote server.
+  if (transport && bridged(s).length === 0) return { scope: "unknown", source: { loc: transport.loc, text: describe(transport) } };
   return { scope: "none", source: undefined };
 }
 
