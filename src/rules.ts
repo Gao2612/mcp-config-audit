@@ -1,5 +1,5 @@
 import type { CheckId } from "./checks.js";
-import { changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
+import { bridged, changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
 import { unwrapShell } from "./container.js";
 import { inspectText } from "./modelText.js";
 import { classifySecret, isSecretName, knownToken, mask, redact, showSetting, urlSecret } from "./secrets.js";
@@ -29,6 +29,14 @@ export function evaluate(s: ServerDecl): Hit[] {
     // A script or entry for development runs on the author's machine, not on a user's.
     if (s.dev && !check.startsWith("text-") && !check.startsWith("secret-")) sev = atMost(sev, "low");
     else if (s.kind === "package-script" && !check.startsWith("secret-")) sev = atMost(sev, "medium");
+    if (s.example) {
+      // `user:password` in an example stands for a real one, and a guide need not say how a remote server signs people in.
+      if (/^(?:secret-common|remote-auth-undeclared)$/.test(check)) return;
+      // An example shows one way to do it. What it hides, runs or gives away counts in full.
+      const full = /^(?:text-|download-run|launch-extra)/.test(check) || (check === "secret-literal" && confidence === "high");
+      if (s.example === "warned") sev = "low";
+      else if (!full) sev = atMost(sev, "medium");
+    }
     // A disabled entry does nothing until someone turns it on. A credential in it is still readable.
     if (s.disabled && !check.startsWith("secret-")) sev = "low";
     hits.push({ check, severity: sev, confidence, loc, evidence });
@@ -296,17 +304,13 @@ function defaults(s: ServerDecl, add: Add): void {
   }
   for (const e of [...s.endpoints, ...bridged(s)]) {
     if (!/^(?:http|ws):\/\//i.test(e.value.trim()) || isLocalUrl(e.value)) continue;
+    if (s.example && /(?:^|[.-])(?:example|your|my|domain|hostname|server|host)(?:[.-]|$)|yourdomain|yourserver|yourhost/.test(hostOf(e.value) ?? "")) continue;
     const withSecret = [...s.headers, ...headerArguments(s)].some(isAuthHeader) || urlSecret(e.value) !== undefined;
     if (isPrivateUrl(e.value)) {
       if (withSecret) add("cleartext-http", "low", "medium", e.loc, `${redact(e.value)}, with a credential`);
     } else add("cleartext-http", withSecret ? "high" : "medium", "high", e.loc, `${redact(e.value)}${withSecret ? ", with a credential" : ""}`);
   }
   for (const u of s.unmarkedSecrets) add("secret-unmarked", "low", "medium", u.loc, u.name);
-}
-
-/** A local program that only passes calls on to a remote server. */
-function bridged(s: ServerDecl): ServerDecl["endpoints"] {
-  return /(?:^|[\s/@])(?:mcp-remote|supergateway|mcp-proxy|mcp-bridge|remote-mcp)\b/.test([s.command, ...s.args.map((a) => a.value)].join(" ")) ? s.args.filter((a) => /^(?:https?|wss?):\/\//i.test(a.value)) : [];
 }
 
 /** Bridges such as mcp-remote take `--header "Name: value"`. */

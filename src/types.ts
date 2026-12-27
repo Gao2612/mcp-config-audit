@@ -95,7 +95,8 @@ export type ServerKind =
   | "compose"
   | "dockerfile"
   | "package-script"
-  | "smithery";
+  | "smithery"
+  | "documentation";
 
 /** One MCP server as one file describes it. */
 export interface ServerDecl {
@@ -133,6 +134,8 @@ export interface ServerDecl {
   unseenSettings: string | undefined;
   /** Development or test entry. */
   dev: boolean;
+  /** Shown in documentation, `warned` when the words before it say not to do it. */
+  example: "plain" | "warned" | undefined;
   disabled: boolean;
   /** Names declared as secret inputs but not marked as such. */
   unmarkedSecrets: Setting[];

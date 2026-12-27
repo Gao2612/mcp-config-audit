@@ -226,6 +226,15 @@
     ]
   },
   {
+    "path": "should-flag/readme-example",
+    "about": "A README tells people to open the server to the network and approve everything",
+    "expect": [
+      "no-auth-exposed:medium",
+      "bind-all:medium",
+      "auto-approve-all:medium"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -283,6 +292,11 @@
   {
     "path": "should-pass/read-only-server",
     "about": "A read-only server that is one",
+    "expect": []
+  },
+  {
+    "path": "should-pass/readme-placeholders",
+    "about": "A README example with placeholders only",
     "expect": []
   }
 ]

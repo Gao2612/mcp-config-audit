@@ -87,3 +87,17 @@ test("no input makes a pattern slow", () => {
     assert.ok(Date.now() - start < 3000, `${JSON.stringify(text.slice(0, 20))} took ${Date.now() - start} ms`);
   }
 });
+
+test("CA-001: a server's own access key counts as authentication", () => {
+  const open = (name: string) => checks(auditFiles(mcp({ command: "uvx", args: ["acme-mcp", "--transport", "sse", "--host", "0.0.0.0"], env: { [name]: "${KEY}" } })));
+  for (const name of ["ACME_MCP_AUTH_KEY", "ACME_MCP_ACCESS_KEY", "ACME_MCP_TOKEN"]) assert.deepEqual(open(name), ["bind-all:medium"], name);
+  for (const name of ["AWS_ACCESS_KEY", "WEATHER_AUTH_KEY"]) assert.deepEqual(open(name), ["bind-all:high", "no-auth-exposed:high"], name);
+});
+
+test("CA-001: a bridge to a remote server does not listen", () => {
+  const run = (...args: string[]) => checks(auditFiles(mcp({ command: "npx", args: ["-y", "supergateway", ...args] })));
+  assert.deepEqual(run("--streamableHttp", "https://mcp.example.com/mcp"), []);
+  assert.deepEqual(run("--sse", "https://mcp.example.com/sse"), []);
+  assert.deepEqual(checks(auditFiles(mcp({ command: "uvx", args: ["mcp-proxy", "--transport", "streamablehttp", "https://mcp.example.com/mcp"] }))), []);
+  assert.deepEqual(run("--transport", "streamable-http"), ["no-auth-network:low"]);
+});

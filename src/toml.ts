@@ -1,4 +1,4 @@
-import { makeDoc, type ParsedDoc, type TNode, type TProp } from "./tree.js";
+import { makeDoc, type Origin, type ParsedDoc, type TNode, type TProp } from "./tree.js";
 
 type Obj = Extract<TNode, { kind: "object" }>;
 
@@ -12,8 +12,8 @@ function names(node: Obj): Map<string, TProp> {
 }
 
 /** Reads the parts of TOML that client configuration uses, keeping positions. */
-export function parseToml(file: string, text: string): ParsedDoc {
-  const doc = makeDoc(file, text);
+export function parseToml(file: string, text: string, origin?: Origin): ParsedDoc {
+  const doc = makeDoc(file, text, origin);
   const root: Obj = { kind: "object", props: [], offset: 0, path: "" };
   let error: string | undefined;
   try {

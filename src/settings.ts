@@ -134,7 +134,8 @@ export function networkTransport(settings: Setting[]): Setting | undefined {
   return settings.find(
     (s) =>
       (TRANSPORT_KEY.test(s.key) && s.value !== undefined && HTTP_VALUE.test(s.value.trim())) ||
-      (s.origin === "arg" && /^(?:sse|http|streamable_http)$/.test(s.key) && asBool(s) === true)
+      // `--sse https://…` connects to a server instead of being one.
+      (s.origin === "arg" && /^(?:sse|http|streamable_?http)$/.test(s.key) && asBool(s) === true && !/^https?:\/\//i.test(s.value ?? ""))
   );
 }
 
