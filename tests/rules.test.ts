@@ -120,3 +120,18 @@ test("a Unix socket or named pipe is local, not a network port", () => {
   assert.deepEqual(run({ command: "x", args: ["--transport", "http", "--socket", "/tmp/mcp.sock", "--host", "0.0.0.0"] }), ["bind-all:high", "no-auth-exposed:high"]);
   assert.deepEqual(run({ command: "x", args: ["--transport", "http"], env: { MYSQL_SOCKET: "/tmp/mysql.sock" } }), ["no-auth-network:low"]);
 });
+
+test("CA-001: a socket does not hide a network listener beside it", () => {
+  const run = (args: string[], env = {}): string[] => checks(auditFiles(mcp({ command: "x", args: ["--transport", "http", ...args], env })));
+  for (const [args, env] of [
+    [["--socket", "/var/run/docker.sock"], {}],
+    [["--port", "8000", "--socket", "/tmp/mcp.sock"], {}],
+    [["--host", "192.168.1.5", "--socket", "/tmp/mcp.sock"], {}],
+    [["--ipc", "false"], {}],
+    [[], { MCP_PIPE: "0" }]
+  ] as [string[], object][]) {
+    assert.deepEqual(run(args, env), ["no-auth-network:low"], args.join(" "));
+    assert.deepEqual(run([...args, "--no-auth"], env), ["auth-disabled:high"], args.join(" "));
+  }
+  assert.deepEqual(run(["--ipc", "acme"]), []);
+});

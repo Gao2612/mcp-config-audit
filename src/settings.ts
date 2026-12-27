@@ -112,6 +112,9 @@ const LISTEN_KEY =
 const SOCKET_KEY = /^(?:(?:mcp|fastmcp|server|http|sse|streamable|web|app|listen|transport)_)*(?:unix_?socket|socket|uds|named_?pipe|pipe|ipc)(?:_path)?$|(?:^|_)mcp_(?:server_)?(?:unix_?socket|socket|uds|named_?pipe|pipe|ipc)(?:_path)?$/;
 const SOCKET_VALUE = /^(?:(?:unix|ipc|npipe):|\/|\.\.?\/|~\/|\\\\|[A-Za-z]:[\\/])|\.sock(?:et)?$/i;
 
+/** The server calls a container engine there; it does not listen on it. */
+const ENGINE_SOCKET = /(?:docker|podman|containerd|crio)(?:_engine|\.sock)$/i;
+
 /** Settings that say which address the server listens on. */
 export function listenSettings(settings: Setting[]): { setting: Setting; scope: AddressScope }[] {
   const out: { setting: Setting; scope: AddressScope }[] = [];
@@ -121,7 +124,7 @@ export function listenSettings(settings: Setting[]): { setting: Setting; scope: 
       out.push({ setting: s, scope: "any" });
       continue;
     }
-    if (SOCKET_KEY.test(s.key) && (SOCKET_VALUE.test(s.value.trim()) || /(?:pipe|ipc)(?:_path)?$/.test(s.key))) {
+    if (SOCKET_KEY.test(s.key) && !ENGINE_SOCKET.test(s.value.trim()) && (SOCKET_VALUE.test(s.value.trim()) || (/(?:pipe|ipc)(?:_path)?$/.test(s.key) && !/^(?:true|false|yes|no|on|off|0|1|none|disabled|host|private|shareable)?$/i.test(s.value.trim())))) {
       out.push({ setting: s, scope: "local" });
       continue;
     }
