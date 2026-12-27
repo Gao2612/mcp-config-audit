@@ -30,6 +30,7 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     container: false,
     unseenSettings: undefined,
     dev: false,
+    example: undefined,
     disabled: false,
     unmarkedSecrets: [],
     optionalAuth: [],

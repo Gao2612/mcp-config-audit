@@ -29,6 +29,14 @@ export function evaluate(s: ServerDecl): Hit[] {
     // A script or entry for development runs on the author's machine, not on a user's.
     if (s.dev && !check.startsWith("text-") && !check.startsWith("secret-")) sev = atMost(sev, "low");
     else if (s.kind === "package-script" && !check.startsWith("secret-")) sev = atMost(sev, "medium");
+    if (s.example) {
+      // `user:password` in an example stands for a real one, and a guide need not say how a remote server signs people in.
+      if (/^(?:secret-common|remote-auth-undeclared)$/.test(check)) return;
+      // An example shows one way to do it. What it hides, runs or gives away counts in full.
+      const full = /^(?:text-|download-run|launch-extra)/.test(check) || (check === "secret-literal" && confidence === "high");
+      if (s.example === "warned") sev = "low";
+      else if (!full) sev = atMost(sev, "medium");
+    }
     // A disabled entry does nothing until someone turns it on. A credential in it is still readable.
     if (s.disabled && !check.startsWith("secret-")) sev = "low";
     hits.push({ check, severity: sev, confidence, loc, evidence });
@@ -296,6 +304,7 @@ function defaults(s: ServerDecl, add: Add): void {
   }
   for (const e of [...s.endpoints, ...bridged(s)]) {
     if (!/^(?:http|ws):\/\//i.test(e.value.trim()) || isLocalUrl(e.value)) continue;
+    if (s.example && /(?:^|[.-])(?:example|your|my|domain|hostname|server|host)(?:[.-]|$)|yourdomain|yourserver|yourhost/.test(hostOf(e.value) ?? "")) continue;
     const withSecret = [...s.headers, ...headerArguments(s)].some(isAuthHeader) || urlSecret(e.value) !== undefined;
     if (isPrivateUrl(e.value)) {
       if (withSecret) add("cleartext-http", "low", "medium", e.loc, `${redact(e.value)}, with a credential`);

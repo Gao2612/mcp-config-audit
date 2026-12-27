@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CHECKS } from "./checks.js";
 import { readBundleManifest } from "./bundle.js";
+import { examples, isGuide } from "./docs.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, isComposeFile } from "./extract.js";
 import { evaluate } from "./rules.js";
 import { parseToml } from "./toml.js";
@@ -81,7 +82,8 @@ export function audit(options: AuditOptions): AuditResult {
     audited.push({ file: found[0].loc.file, kinds: [...new Set(found.map((s) => s.kind))], servers: [...new Set(found.map((s) => s.name))] });
   }
 
-  const all = inOrder(hits);
+  const guides = new Set(audited.filter((a) => a.kinds.includes("documentation")).map((a) => a.file));
+  const all = foldExamples(inOrder(hits), guides);
   const min = options.minSeverity ? SEVERITY_RANK[options.minSeverity] : 0;
   const findings = all.filter((f) => SEVERITY_RANK[f.severity] >= min);
   const bySeverity: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
@@ -92,7 +94,9 @@ export function audit(options: AuditOptions): AuditResult {
       ? "no MCP configuration was found"
       : unread.length > 0
         ? `${unread.length} configuration file${unread.length > 1 ? "s were" : " was"} not read in full: ${unread.slice(0, 5).map((u) => `${u.file} (${u.reason})`).join(", ")}${unread.length > 5 ? ` and ${unread.length - 5} more` : ""}`
-        : undefined;
+        : audited.length === guides.size
+          ? "only examples in documentation were found, no configuration"
+          : undefined;
   // Scored on everything that was found, whatever the report leaves out.
   const score = ungraded ? null : Math.max(0, 100 - all.reduce((sum, f) => sum + WEIGHT[f.severity], 0));
   return {
@@ -203,6 +207,26 @@ function outside(base: string, file: string): string | undefined {
   return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? "is outside the audited folder" : undefined;
 }
 
+/** The same example is often repeated for every client and in every translation. */
+function foldExamples(findings: Finding[], guides: Set<string>): Finding[] {
+  const seen = new Map<string, { f: Finding; more: number }>();
+  const out: Finding[] = [];
+  for (const f of findings) {
+    const key = `${f.check}|${f.server}|${f.evidence}`;
+    const first = guides.has(f.file) ? seen.get(key) : undefined;
+    if (first) {
+      first.more++;
+      // README.md speaks for its translations.
+      if (f.file.length < first.f.file.length) Object.assign(first.f, { file: f.file, line: f.line, column: f.column, path: f.path });
+      continue;
+    }
+    if (guides.has(f.file)) seen.set(key, { f, more: 0 });
+    out.push(f);
+  }
+  for (const { f, more } of seen.values()) if (more > 0) f.evidence += ` (${more} more like it in the documentation)`;
+  return out;
+}
+
 function toRelative(base: string, file: string): string {
   return path.relative(base, file).split(path.sep).join("/");
 }
@@ -293,7 +317,7 @@ function isDockerfile(name: string): boolean {
 }
 
 function isCandidate(name: string): boolean {
-  return (/\.(?:json|jsonc|json5)$/i.test(name) && !SKIP_JSON.test(name)) || /\.ya?ml$/i.test(name) || /\.toml$/i.test(name) || isDockerfile(name) || /\.(?:mcpb|dxt)$/i.test(name);
+  return (/\.(?:json|jsonc|json5)$/i.test(name) && !SKIP_JSON.test(name)) || /\.ya?ml$/i.test(name) || /\.toml$/i.test(name) || isDockerfile(name) || /\.(?:mcpb|dxt)$/i.test(name) || isGuide(name);
 }
 
 function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[], refer: Refer): ServerDecl[] {
@@ -319,6 +343,7 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
     return [];
   }
 
+  if (/\.mdx?$/i.test(name)) return readGuide(text, rel);
   if (/\.toml$/i.test(name)) {
     if (!hints(/\b(?:mcp_servers|mcpServers)\b|^sandbox_mode\b/m, text)) return [];
     const parsed = parseToml(rel, text);
@@ -349,6 +374,18 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
     ...(name === "package.json" && (single || projects.isMcp(path.dirname(file))) ? extractScripts(parsed.doc, r) : [])
   ]);
   return finish(parsed, rel, found, found.length > 0 || (single || /mcp|claude_desktop_config/i.test(name)), unread);
+}
+
+/** An example with something left out is normal, so a broken one is read as far as it goes. */
+function readGuide(text: string, rel: string): ServerDecl[] {
+  return examples(text).flatMap((x) => {
+    const parse = { json: parseJson, yaml: parseYaml, toml: parseToml }[x.format];
+    const parsed = parse(rel, x.text, x.origin);
+    return parsed.roots
+      .flatMap((r) => extractServers(parsed.doc, r, ""))
+      .filter((s) => s.kind === "client-config")
+      .map((s) => ({ ...s, kind: "documentation" as const, example: x.warned ? ("warned" as const) : ("plain" as const) }));
+  });
 }
 
 function readBundle(file: string, rel: string, unread: SkippedFile[]): ServerDecl[] {

@@ -15,8 +15,15 @@ export interface TProp {
   value: TNode;
 }
 
+/** Lines and columns that come before the text, when it is part of a larger file. */
+export interface Origin {
+  line: number;
+  column: number;
+}
+
 export interface TextDoc {
   file: string;
+  origin?: Origin | undefined;
   text: string;
   lineStarts: number[];
 }
@@ -31,10 +38,10 @@ export interface ParsedDoc {
 /** A small file can expand to a huge one through YAML aliases. */
 const MAX_NODES = 300_000;
 
-export function makeDoc(file: string, text: string): TextDoc {
+export function makeDoc(file: string, text: string, origin?: Origin): TextDoc {
   const lineStarts = [0];
   for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) lineStarts.push(i + 1);
-  return { file, text, lineStarts };
+  return { file, text, lineStarts, origin };
 }
 
 export function locAt(doc: TextDoc, offset: number, path: string): Loc {
@@ -45,7 +52,7 @@ export function locAt(doc: TextDoc, offset: number, path: string): Loc {
     if (doc.lineStarts[mid] <= offset) lo = mid;
     else hi = mid - 1;
   }
-  return { file: doc.file, line: lo + 1, column: offset - doc.lineStarts[lo] + 1, path };
+  return { file: doc.file, line: lo + 1 + (doc.origin?.line ?? 0), column: offset - doc.lineStarts[lo] + 1 + (doc.origin?.column ?? 0), path };
 }
 
 export function locOf(doc: TextDoc, node: TNode): Loc {
@@ -57,8 +64,8 @@ function childPath(parent: string, key: string): string {
   return parent === "" ? safe : `${parent}.${safe}`;
 }
 
-export function parseJson(file: string, text: string): ParsedDoc {
-  const doc = makeDoc(file, text);
+export function parseJson(file: string, text: string, origin?: Origin): ParsedDoc {
+  const doc = makeDoc(file, text, origin);
   const errors: ParseError[] = [];
   const bom = text.charCodeAt(0) === 0xfeff ? 1 : 0;
   try {
@@ -104,8 +111,8 @@ function fromJson(node: JsonNode, path: string, budget: { n: number }): TNode {
   return { kind: "scalar", value: node.value ?? null, offset: node.offset, path };
 }
 
-export function parseYaml(file: string, text: string): ParsedDoc {
-  const doc = makeDoc(file, text);
+export function parseYaml(file: string, text: string, origin?: Origin): ParsedDoc {
+  const doc = makeDoc(file, text, origin);
   try {
     const parsed = parseAllDocuments(text, { uniqueKeys: false, lineCounter: new LineCounter(), logLevel: "silent" });
     const docs = (Array.isArray(parsed) ? parsed : []) as Document.Parsed[];
