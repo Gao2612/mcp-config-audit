@@ -31,7 +31,7 @@ Read an MCP server's manifest and configuration **before** you connect to it or 
 | `CA-005` Unsafe default | Is a protection off, or a credential in the file? | Plain-text keys in variables, headers and URLs, `CORS *`, CSRF or certificate checks off, telemetry on |
 | `CA-006` Capability beyond the stated purpose | Does it ask for power its description does not explain? | `readOnlyHint` on a delete tool, a weather server with a shell tool, a start command that downloads code, opens a remote shell or sends files out |
 
-`--list-checks` prints all of them. Every finding says where it is, what was found, why it matters, **when it may be fine**, and how to fix it. Credentials are masked in every format.
+`--list-checks` prints all of them. Every finding says where it is, what was found, why it matters, **when it may be fine**, and how to fix it. Credentials are masked in every format. A server that listens only on a Unix socket or a named pipe is local, like stdio, and is not reported as an unauthenticated network port.
 
 ## Run it
 

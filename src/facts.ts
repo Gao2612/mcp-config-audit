@@ -57,7 +57,7 @@ export function bridged(s: ServerDecl): ServerDecl["endpoints"] {
 
 export interface Exposure {
   /** `any`: other machines can reach it. `container`: only if the port is published. */
-  scope: "any" | "loopback" | "container" | "unknown" | "none";
+  scope: "any" | "loopback" | "local" | "container" | "unknown" | "none";
   /** What says so. */
   source: { loc: Loc; text: string } | undefined;
 }
@@ -91,6 +91,9 @@ export function exposure(s: ServerDecl): Exposure {
   if (any) return { scope: "any", source: { loc: any.setting.loc, text: describe(any.setting) } };
   const loop = found.find((l) => l.scope === "loopback");
   if (loop) return { scope: "loopback", source: { loc: loop.setting.loc, text: describe(loop.setting) } };
+  // A socket or pipe on this machine is not a network port, even with an HTTP transport over it.
+  const local = found.find((l) => l.scope === "local");
+  if (local) return { scope: "local", source: { loc: local.setting.loc, text: describe(local.setting) } };
   const transport = networkTransport(s.settings);
   // `mcp-proxy --transport http https://…` names the way to the remote server.
   if (transport && bridged(s).length === 0) return { scope: "unknown", source: { loc: transport.loc, text: describe(transport) } };

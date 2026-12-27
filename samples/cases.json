@@ -298,5 +298,10 @@
     "path": "should-pass/readme-placeholders",
     "about": "A README example with placeholders only",
     "expect": []
+  },
+  {
+    "path": "should-pass/ipc-socket",
+    "about": "HTTP over a Unix socket is local, like stdio",
+    "expect": []
   }
 ]

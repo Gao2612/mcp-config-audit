@@ -87,11 +87,14 @@ export function toggle(s: Setting, subject: RegExp, context: { test(word: string
 /** Every spelling of "all interfaces" that common socket libraries accept. */
 const ANY_ADDRESS = /^(?:tcp:\/\/|https?:\/\/|wss?:\/\/)?(?:0+(?:\.0+){0,3}|0x0+|\[?(?:::|(?:0+:){7}0+|::0+|::ffff:0\.0\.0\.0)\]?|\*|\+)(?::\d+)?(?:\/.*)?$/i;
 const LOOPBACK = /^(?:tcp:\/\/|https?:\/\/)?(?:127(?:\.\d+){1,3}|localhost|\[?::1\]?)(?::\d+)?(?:\/.*)?$/i;
+/** A Unix socket, a Windows named pipe or a Linux abstract socket: only this machine, gated by file permissions. */
+const LOCAL_IPC = /^(?:(?:unix|ipc|npipe):(?:\/\/)?\S+|\\\\[.?]\\pipe\\\S+|@[\w./-]+|(?:\/|\.\.?\/|~\/)[^\s]*\.sock(?:et)?)$/i;
 
-export type AddressScope = "any" | "loopback" | "other";
+export type AddressScope = "any" | "loopback" | "local" | "other";
 
 export function addressScope(value: string): AddressScope {
   const v = value.trim();
+  if (LOCAL_IPC.test(v)) return "local";
   if (LOOPBACK.test(v)) return "loopback";
   if (ANY_ADDRESS.test(v)) return "any";
   // Go style: `:8080` listens on every interface.
@@ -105,6 +108,10 @@ const CLIENT_HOST = /(?:^|_)(?:db|database|redis|postgres|pg|mysql|mongo|mongodb
 const LISTEN_KEY =
   /^(?:(?:mcp|fastmcp|server|http|sse|uvicorn|gunicorn|streamable|streamable_http|web|app|listen|bind|transport|proxy|gateway|api|mcp_server|mcp_http|mcp_sse|mcp_proxy|node|nitro|next)_)*(?:host|hostname|bind|listen|address|addr|ip|interface|host_address|bind_address|listen_address|bind_addr|listen_addr|bind_host|listen_host|bind_ip|bind_all)$/;
 
+/** `--socket`, `--uds`, `MCP_SOCKET_PATH`, `--pipe`: where it listens, on this machine only. A database's socket has another prefix and does not match. */
+const SOCKET_KEY = /^(?:(?:mcp|fastmcp|server|http|sse|streamable|web|app|listen|transport)_)*(?:unix_?socket|socket|uds|named_?pipe|pipe|ipc)(?:_path)?$|(?:^|_)mcp_(?:server_)?(?:unix_?socket|socket|uds|named_?pipe|pipe|ipc)(?:_path)?$/;
+const SOCKET_VALUE = /^(?:(?:unix|ipc|npipe):|\/|\.\.?\/|~\/|\\\\|[A-Za-z]:[\\/])|\.sock(?:et)?$/i;
+
 /** Settings that say which address the server listens on. */
 export function listenSettings(settings: Setting[]): { setting: Setting; scope: AddressScope }[] {
   const out: { setting: Setting; scope: AddressScope }[] = [];
@@ -112,6 +119,10 @@ export function listenSettings(settings: Setting[]): { setting: Setting; scope: 
     if (s.origin === "header" || s.value === undefined) continue;
     if (/^(?:url|uri|base_url|server_url|endpoint|http_url|b)$/.test(s.key) && /^\W*(?:\w+:\/\/)?(?:0\.0\.0\.0|\[::\])/.test(s.value)) {
       out.push({ setting: s, scope: "any" });
+      continue;
+    }
+    if (SOCKET_KEY.test(s.key) && (SOCKET_VALUE.test(s.value.trim()) || /(?:pipe|ipc)(?:_path)?$/.test(s.key))) {
+      out.push({ setting: s, scope: "local" });
       continue;
     }
     const vendor = /^mcp_(.+)$/.exec(s.key)?.[1] ?? s.key;

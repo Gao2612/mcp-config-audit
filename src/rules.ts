@@ -61,7 +61,7 @@ function authentication(s: ServerDecl, add: Add): void {
   for (const x of off) {
     // The inspector proxy starts processes, and a web page can reach it on localhost.
     const inspector = /omit_auth/.test(x.key);
-    const severity = reach.scope === "any" && strong ? "critical" : reach.scope === "loopback" && !inspector ? "medium" : "high";
+    const severity = reach.scope === "any" && strong ? "critical" : (reach.scope === "loopback" && !inspector) || reach.scope === "local" ? "medium" : "high";
     add("auth-disabled", severity, "high", x.loc, showSetting(x.name, x.value));
   }
 
@@ -70,7 +70,7 @@ function authentication(s: ServerDecl, add: Add): void {
     remoteAuthentication(s, add);
     return;
   }
-  if (off.length > 0 || inboundAuth(s) || reach.scope === "none" || !reach.source) return;
+  if (off.length > 0 || inboundAuth(s) || reach.scope === "none" || reach.scope === "local" || !reach.source) return;
 
   if (reach.scope === "any") {
     const lends = outboundCredentials(s);

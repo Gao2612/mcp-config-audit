@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "notes": {
+      "command": "acme-mcp",
+      "args": ["--transport", "http", "--socket", "/run/user/1000/acme-mcp.sock"]
+    },
+    "files": {
+      "command": "acme-mcp",
+      "args": ["--transport", "http", "--listen", "unix:///tmp/acme-mcp.sock"]
+    }
+  }
+}
