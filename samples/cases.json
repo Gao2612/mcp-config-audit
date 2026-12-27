@@ -235,6 +235,15 @@
     ]
   },
   {
+    "path": "should-flag/readme-commands",
+    "about": "Commands in a README share the whole disk and an open port",
+    "expect": [
+      "cors-any:medium",
+      "fs-root:medium",
+      "no-auth-exposed:medium"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -302,6 +311,11 @@
   {
     "path": "should-pass/ipc-socket",
     "about": "HTTP over a Unix socket is local, like stdio",
+    "expect": []
+  },
+  {
+    "path": "should-pass/readme-commands",
+    "about": "Ordinary commands in a README",
     "expect": []
   }
 ]

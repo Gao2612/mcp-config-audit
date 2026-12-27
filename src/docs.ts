@@ -1,3 +1,4 @@
+import { SERVER_COMMAND } from "./shell.js";
 import type { Origin } from "./tree.js";
 
 /** Files that tell people, or the assistant installing the server for them, what to put into their client. */
@@ -6,7 +7,7 @@ export function isGuide(name: string): boolean {
 }
 
 export interface Example {
-  format: "json" | "yaml" | "toml";
+  format: "json" | "yaml" | "toml" | "shell";
   text: string;
   /** Where the first character of `text` stands in the file. */
   origin: Origin;
@@ -19,7 +20,9 @@ const WARNS =
   /\b(?:insecure|unsafe|vulnerable|malicious|not recommended|do(?:es)? not (?:use|do|copy)|don['’]t (?:use|do|copy)|never (?:use|do)|avoid (?:this|using)|bad example|anti-?pattern|incorrect|wrong)\b|❌|🚫|不安全|不推荐|不要(?:这样|使用)|错误(?:示例|写法|做法)|反例|恶意/i;
 const MAX_EXAMPLES = 500;
 
-/** The fenced code blocks that hold a client configuration. */
+const SHELL = /^(?:|text|txt|plain|plaintext|sh|bash|zsh|fish|shell|console|terminal|shell-?session|sh-session|cmd|bat|batch|powershell|pwsh|ps1?)$/;
+
+/** The fenced code blocks that hold a client configuration, or a command that adds or starts a server. */
 export function examples(text: string): Example[] {
   const out: Example[] = [];
   const lines = text.split("\n");
@@ -54,6 +57,7 @@ function sharedIndent(line: string, width: number): number {
 }
 
 function readBlock(lang: string, text: string, origin: Origin): Omit<Example, "warned"> | undefined {
+  if (SHELL.test(lang) && SERVER_COMMAND.test(text)) return { format: "shell", text, origin };
   if (!CLIENT_CONFIG.test(text)) return undefined;
   const start = text.replace(/^(?:\s*(?:\/\/|#)[^\n]*\n)+/, "").trimStart();
   if (start.startsWith("{")) return { format: "json", text, origin };

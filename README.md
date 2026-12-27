@@ -18,7 +18,7 @@ Read an MCP server's manifest and configuration **before** you connect to it or 
 - **Server manifests:** the MCP registry's `server.json`, bundle `manifest.json`, and packed `.mcpb` / `.dxt` files
 - **Tool lists:** a saved `tools/list` answer or a server card
 - **Deployment:** Compose files with what they `include` and `extends`, Dockerfiles, `docker run` arguments, `smithery.yaml`, and the scripts of a `package.json` that belongs to an MCP server
-- **Install guides:** the client configuration that a `README`, `llms-install.md` or similar guide tells people to copy
+- **Install guides:** the client configuration that a `README`, `llms-install.md` or similar guide tells people to copy, and commands such as `claude mcp add` and `docker run`
 
 ## What it checks
 
@@ -76,7 +76,7 @@ There is no release yet, so pin a commit:
 
 The score starts at 100. A critical finding takes 45 off, a high one 20, a medium one 8. **Low findings are hints and take nothing off.** Grades: A from 90, B from 75, C from 60, D from 40.
 
-In an install guide, most findings count as medium at most, because an example shows one way to do it. A repeated example counts once, and one that the text warns against is a hint.
+In an install guide, most findings count as medium at most, because an example shows one way to do it. A repeated example counts once, an open port counts once per guide folder, and an example that the text warns against is a hint.
 
 There is no score when no MCP configuration was found, when only examples in guides were found, or when a configuration file could not be read in full: broken, larger than 2 MB, or a link that leaves the folder. `--fail-on` fails in all of these cases, so an empty scan never passes for a clean one.
 
@@ -93,7 +93,7 @@ This audits the files in [`samples/`](samples), some that must be flagged and so
 - **Authentication in code is not visible.** "No authentication configured" means that the configuration does not show any. Check the server before you rely on it.
 - **Nothing is contacted.** A server can send other tool descriptions than the ones in its files. Save its `tools/list` answer and audit that too.
 - **Phrases, not meaning.** `CA-004` knows common wordings in English and Chinese, and "ignore previous instructions" in eight more languages. A new wording gets past it.
-- **Not read yet:** `.env` files, Kubernetes and Helm files, and commands in guides such as `docker run` or `claude mcp add`.
+- **Not read yet:** `.env` files, Kubernetes and Helm files, and commands in guides that start a server directly, such as `npx some-mcp --port 8000`.
 - **Left out:** installed and built code, such as `node_modules`, `vendor`, `dist` and `build`. Point the command at one of them to audit it.
 - Known-vulnerable versions and unpinned packages are left to other tools.
 

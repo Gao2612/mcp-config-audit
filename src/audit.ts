@@ -6,8 +6,9 @@ import { readBundleManifest } from "./bundle.js";
 import { examples, isGuide } from "./docs.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, isComposeFile } from "./extract.js";
 import { evaluate } from "./rules.js";
+import { shellServers } from "./shell.js";
 import { parseToml } from "./toml.js";
-import { parseJson, parseYaml, type ParsedDoc, props, makeDoc } from "./tree.js";
+import { type Origin, parseJson, parseYaml, type ParsedDoc, props, makeDoc } from "./tree.js";
 import { SEVERITY_RANK, type AuditResult, type Finding, type Grade, type ServerDecl, type Severity, type SkippedFile } from "./types.js";
 import { VERSION } from "./version.js";
 
@@ -209,18 +210,23 @@ function outside(base: string, file: string): string | undefined {
 
 /** The same example is often repeated for every client and in every translation. */
 function foldExamples(findings: Finding[], guides: Set<string>): Finding[] {
-  const seen = new Map<string, { f: Finding; more: number }>();
+  const seen = new Map<string, { f: Finding; evidence: string; more: number }>();
   const out: Finding[] = [];
+  const folder = (f: Finding): string => path.posix.dirname(f.file);
+  const open = new Set(findings.filter((f) => guides.has(f.file) && f.check === "no-auth-exposed").map(folder));
   for (const f of findings) {
-    const key = `${f.check}|${f.server}|${f.evidence}`;
+    // One published port without a token is one thing to fix, however often and in whatever form the guide shows it.
+    const port = /^(?:no-auth-exposed|publish-all|bind-all)$/.test(f.check);
+    if (f.check === "publish-all" && guides.has(f.file) && open.has(folder(f))) continue;
+    const key = port ? `${f.check}|${folder(f)}` : `${f.check}|${f.server}|${f.evidence}`;
     const first = guides.has(f.file) ? seen.get(key) : undefined;
     if (first) {
       first.more++;
       // README.md speaks for its translations.
-      if (f.file.length < first.f.file.length) Object.assign(first.f, { file: f.file, line: f.line, column: f.column, path: f.path });
+      if (f.evidence === first.evidence && f.file.length < first.f.file.length) Object.assign(first.f, { file: f.file, line: f.line, column: f.column, path: f.path });
       continue;
     }
-    if (guides.has(f.file)) seen.set(key, { f, more: 0 });
+    if (guides.has(f.file)) seen.set(key, { f, evidence: f.evidence, more: 0 });
     out.push(f);
   }
   for (const { f, more } of seen.values()) if (more > 0) f.evidence += ` (${more} more like it in the documentation)`;
@@ -376,11 +382,15 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
   return finish(parsed, rel, found, found.length > 0 || (single || /mcp|claude_desktop_config/i.test(name)), unread);
 }
 
+function parseShell(file: string, text: string, origin: Origin): ParsedDoc {
+  const doc = makeDoc(file, text, origin);
+  return { doc, roots: shellServers(doc), error: undefined };
+}
+
 /** An example with something left out is normal, so a broken one is read as far as it goes. */
 function readGuide(text: string, rel: string): ServerDecl[] {
   return examples(text).flatMap((x) => {
-    const parse = { json: parseJson, yaml: parseYaml, toml: parseToml }[x.format];
-    const parsed = parse(rel, x.text, x.origin);
+    const parsed = { json: parseJson, yaml: parseYaml, toml: parseToml, shell: parseShell }[x.format](rel, x.text, x.origin);
     return parsed.roots
       .flatMap((r) => extractServers(parsed.doc, r, ""))
       .filter((s) => s.kind === "client-config")
