@@ -232,7 +232,7 @@ function fromEntry(doc: TextDoc, name: string, loc: Loc, node: TNode): ServerDec
 const SHELL_STEP = /^(?:cd|echo|mkdir|sleep|set|source|\.|true|printf|test|wait|trap)$/;
 
 /** One command line can start several programs: `cd /srv && server --port 1`. */
-function splitChain(words: string[]): string[][] {
+export function splitChain(words: string[]): string[][] {
   const parts: string[][] = [[]];
   for (const w of words) {
     if (/^(?:&&|\|\||;|\||&)$/.test(w)) parts.push([]);
