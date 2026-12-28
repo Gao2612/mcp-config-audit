@@ -19,6 +19,7 @@ Read an MCP server's manifest and configuration **before** you connect to it or 
 - **Tool lists:** a saved `tools/list` answer or a server card
 - **Deployment:** Compose files with what they `include` and `extends`, Dockerfiles, `docker run` arguments, `smithery.yaml`, and the scripts of a `package.json` that belongs to an MCP server
 - **Kubernetes manifests:** the containers that are named after MCP, with the services, ingresses, config maps, secrets and role bindings in the same folder
+- **Helm charts:** the same, for what a chart sets up with the values in its `values.yaml`, including charts in its `charts` folder. Helm is not needed and nothing is run.
 - **Env files:** `.env`, `.env.example` and the like in an MCP project, and the ones that a Compose file, `docker run`, a client or an npm script starts a server with
 - **Install guides:** the client configuration that a `README`, `llms-install.md` or similar guide tells people to copy, commands such as `claude mcp add` and `docker run`, and commands that start a server by hand, such as `npx some-mcp --host 0.0.0.0`
 
@@ -95,7 +96,8 @@ This audits the files in [`samples/`](samples), some that must be flagged and so
 - **Authentication in code is not visible.** "No authentication configured" means that the configuration does not show any. Check the server before you rely on it.
 - **Nothing is contacted.** A server can send other tool descriptions than the ones in its files. Save its `tools/list` answer and audit that too.
 - **Phrases, not meaning.** `CA-004` knows common wordings in English and Chinese, and "ignore previous instructions" in eight more languages. A new wording gets past it.
-- **Not read yet:** Helm charts and other templates with `{{ }}`. Kustomize overlays are not applied, and a network policy or a gateway's own sign-in policy is not taken into account.
+- **Helm charts are audited with their default values.** Other values can open or close more. What is only known at install time, such as a random password or a template from a library chart that is not in the folder, counts as unknown. A template that cannot be filled in is named, and there is no score then.
+- **Not read yet:** templates with `{{ }}` outside a Helm chart. Kustomize overlays are not applied, and a network policy or a gateway's own sign-in policy is not taken into account.
 - **Only what is named after MCP:** a Kubernetes container counts as a server when its image, name, command or variables say so. Start commands in a guide are read when the program, package or module is named after MCP, or when they start a script in an MCP project.
 - **Left out:** installed and built code, such as `node_modules`, `vendor`, `dist` and `build`. Point the command at one of them to audit it.
 - **Env files on their own do not show how a server is started.** Their findings count as medium at most, credentials aside. A credential in a `.env` that Git ignores is where it belongs and is not reported, but only inside the Git repository: a copy without its `.git` folder has been handed on.
