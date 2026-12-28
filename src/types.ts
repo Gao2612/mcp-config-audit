@@ -132,6 +132,8 @@ export interface ServerDecl {
   /** Container options that remove isolation, such as `--privileged`. */
   isolationOff: Arg[];
   hostNetwork: Loc | undefined;
+  /** The Kubernetes account it runs as may do everything in the cluster. */
+  clusterAdmin: Arg | undefined;
   /** The server runs in a container, so its listen address is the container's. */
   container: boolean;
   /** Settings also come from somewhere this file does not show, such as an env file that is not here. */

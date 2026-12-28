@@ -27,6 +27,7 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     publishes: [],
     mounts: [],
     isolationOff: [],
+    clusterAdmin: undefined,
     elevated: undefined,
     hostNetwork: undefined,
     container: false,

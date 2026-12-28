@@ -30,7 +30,7 @@ const MAX_SERVERS = 2000;
 const MAX_DOORS = 50;
 const MAX_FILLED = 200_000;
 
-/** The MCP servers that a set of manifests starts, with the services and settings around them. */
+/** The MCP servers that a set of manifests starts, with the services, roles and settings around them. */
 export function extractKubernetes(objects: KubeObject[]): ServerDecl[] {
   const all: Named[] = objects.map((o) => {
     const meta = get(o.node, "metadata");
@@ -120,6 +120,7 @@ function server(owner: Named, pod: Pod, container: TNode, world: World): ServerD
     if (host !== undefined && host !== "0") s.publishes.push({ address: str(get(p, "hostIP")), spec: `hostPort ${host}`, loc: at(p) });
   }
   append(s.publishes, world.doors(owner, pod, container));
+  s.clusterAdmin = world.fullRights(owner, str(get(pod.spec, "serviceAccountName", "serviceAccount")) ?? "default");
   s.dev = doc.file.split("/").slice(0, -1).some((part) => /^(?:tests?|testdata|testing|e2e|fixtures?|evals?|dev|local)$/i.test(part));
   return s;
 }
@@ -166,13 +167,16 @@ const INTERNAL_NOTE = /(?:^|[./-])(?:internal|scheme|load-balancer-type|load-bal
 class World {
   private readonly byName = new Map<string, Named>();
   private readonly services = new Map<string, Door[]>();
+  private readonly rights = new Map<string, Arg | undefined>();
   private filled = 0;
   private readonly routes = new Map<string, { route: Named; signIn: boolean; internal: boolean }[]>();
+  private readonly bindings: Named[];
   private readonly read = new Map<Named, Map<string, Setting>>();
 
   constructor(all: Named[]) {
     for (const o of all) {
-      this.byName.set(`${o.kind}/${o.namespace}/${o.name}`, o);
+      // Cluster roles belong to no namespace, whatever is written there.
+      this.byName.set(`${o.kind}/${o.kind === "ClusterRole" ? "" : o.namespace}/${o.name}`, o);
       if (o.kind === "Service") {
         const selector = [...pairs(get(get(o.node, "spec"), "selector"))];
         if (selector.length > 0) push(this.services, selector[0].join("="), { ...o, selector, ...outside(o) });
@@ -182,6 +186,7 @@ class World {
         for (const name of backends(o.node)) push(this.routes, `${o.namespace}/${name}`, route);
       }
     }
+    this.bindings = all.filter((o) => o.kind === "ClusterRoleBinding");
   }
 
   /** Two manifests without a namespace, or one with and one without, may well meet. */
@@ -234,6 +239,34 @@ class World {
       }
     }
     return near ? [...out, near] : out;
+  }
+
+  /** Where the account it runs as is given every right in the cluster. */
+  fullRights(owner: Named, account: string): Arg | undefined {
+    const key = `${owner.namespace}/${account}`;
+    if (!this.rights.has(key)) this.rights.set(key, this.findRights(owner, account));
+    return this.rights.get(key);
+  }
+
+  private findRights(owner: Named, account: string): Arg | undefined {
+    for (const o of this.bindings) {
+      const ref = get(o.node, "roleRef");
+      const kind = str(get(ref, "kind")) ?? "";
+      const name = str(get(ref, "name")) ?? "";
+      const mine = items(get(o.node, "subjects")).some((x) => {
+        const space = str(get(x, "namespace")) ?? "";
+        const who = str(get(x, "name")) ?? "";
+        const near = space === "" || owner.namespace === "" || space === owner.namespace;
+        return str(get(x, "kind")) === "ServiceAccount" ? who === account && near : str(get(x, "kind")) === "Group" && /^system:(?:serviceaccounts|authenticated)$/.test(who);
+      });
+      if (!mine) continue;
+      const loc = locOf(o.doc, ref ?? o.node);
+      if (name === "cluster-admin") return { value: `${o.kind} ${o.name} to cluster-admin`, loc };
+      const role = this.find(kind, "", name);
+      const every = (rule: TNode, key: string): boolean => items(get(rule, key)).some((x) => str(x) === "*");
+      if (role && items(get(role.node, "rules")).some((r) => every(r, "verbs") && every(r, "resources") && every(r, "apiGroups"))) return { value: `${o.kind} ${o.name} to ${name}, which allows everything`, loc };
+    }
+    return undefined;
   }
 }
 

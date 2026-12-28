@@ -267,10 +267,11 @@
   },
   {
     "path": "should-flag/kubernetes-open",
-    "about": "Load balancer in front of a server without a sign-in",
+    "about": "Load balancer in front of a server without a sign-in, running as cluster-admin",
     "expect": [
       "no-auth-exposed:high",
-      "service-open:medium"
+      "service-open:medium",
+      "cluster-admin:high"
     ]
   },
   {

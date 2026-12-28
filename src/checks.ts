@@ -149,6 +149,14 @@ export const CHECKS = {
     falsePositive: "Some hardware access needs it; a narrower capability usually does the job.",
     remediation: "Remove the option and grant the one device or capability that is needed."
   },
+  "cluster-admin": {
+    rule: "CA-003",
+    title: "Server has every right in the Kubernetes cluster",
+    cwe: "CWE-250",
+    why: "One wrong or injected tool call can read every secret and change or delete every workload.",
+    falsePositive: "A test cluster that is thrown away.",
+    remediation: "Bind a role with the few resources and verbs that the tools need, read-only where possible."
+  },
   "runs-as-root": {
     rule: "CA-003",
     title: "Server is started with sudo",

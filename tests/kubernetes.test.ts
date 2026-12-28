@@ -95,6 +95,19 @@ test("kubernetes: rights over the node and the cluster are reported", () => {
   // Only what the server itself mounts.
   assert.deepEqual(at(mount("/", "other")), []);
   assert.deepEqual(at(pod({ securityContext: { privileged: false, capabilities: { drop: ["ALL"], add: ["NET_BIND_SERVICE"] } } }, { hostNetwork: false })), []);
+
+  const bind = (role: string, account = "notes", kind = "ClusterRoleBinding"): Json => ({ apiVersion: "rbac.authorization.k8s.io/v1", kind, metadata: { name: "b" }, roleRef: { kind: "ClusterRole", name: role }, subjects: [{ kind: "ServiceAccount", name: account, namespace: "tools" }] });
+  const role = (rules: Json[]): Json => ({ apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: { name: "all" }, rules });
+  const run = pod({}, { serviceAccountName: "notes" });
+  const every = [{ apiGroups: ["*"], resources: ["*"], verbs: ["*"] }];
+  assert.deepEqual(at(run, bind("cluster-admin")), ["cluster-admin:high"]);
+  assert.deepEqual(at(run, bind("all"), role(every)), ["cluster-admin:high"]);
+  assert.deepEqual(at(run, bind("all"), { ...role(every), metadata: { name: "all", namespace: "tools" } }), ["cluster-admin:high"]);
+  assert.deepEqual(at(pod(), bind("cluster-admin", "default")), ["cluster-admin:high"]);
+  assert.deepEqual(at(run, bind("view")), []);
+  assert.deepEqual(at(run, bind("cluster-admin", "someone")), []);
+  assert.deepEqual(at(run, bind("cluster-admin", "notes", "RoleBinding")), []);
+  assert.deepEqual(at(run, bind("all"), role([{ apiGroups: ["*"], resources: ["*"], verbs: ["get", "list"] }])), []);
 });
 
 test("kubernetes: settings are followed into config maps and secrets", () => {
