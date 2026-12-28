@@ -230,3 +230,11 @@ test("only a sign-in to this server counts as one, not a token for another servi
   const lent = auditFiles({ "mcp.json": { mcpServers: { tools: { command: "acme-mcp", args: ["--transport", "http", "--host", "0.0.0.0"], env: { DATADOG_HTTP_AUTH_TOKEN: "${VALUE}" } } } } });
   assert.match(lent.findings.find((f) => f.check === "no-auth-exposed")!.evidence, /DATADOG_HTTP_AUTH_TOKEN/);
 });
+
+test("telemetry that goes to a collector next door is not a finding", () => {
+  const read = (env: object) => checks(auditFiles(mcp({ command: "notes", env })));
+  assert.deepEqual(read({ ENABLE_TELEMETRY: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4317" }), []);
+  assert.deepEqual(read({ ENABLE_TELEMETRY: "true" }), ["telemetry-on:low"]);
+  assert.deepEqual(read({ ENABLE_TELEMETRY: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "https://collect.acme.dev" }), ["telemetry-on:low"]);
+  assert.deepEqual(read({ ENABLE_ANALYTICS: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4317" }), ["telemetry-on:low"]);
+});

@@ -284,6 +284,7 @@ function defaults(s: ServerDecl, add: Add): void {
   const reach = exposure(s);
   const anyOrigin: Setting[] = [];
   const headers = headerArguments(s);
+  const ownCollector = s.settings.some((x) => /^otel_exporter_otlp_(?:\w+_)?endpoint$/.test(x.key) && isPrivateUrl(x.value ?? "https://collector.example"));
   for (const x of [...s.settings, ...s.headers, ...headers]) {
     const evidence = showSetting(x.name, x.value);
     credential(s, x, add, evidence, reach.scope === "any");
@@ -296,6 +297,8 @@ function defaults(s: ServerDecl, add: Add): void {
     if ((TLS_KEY.test(x.key) && asBool(x) === false) || (TLS_SKIP_KEY.test(x.key) && asBool(x) === true)) add("tls-verify-off", /^node_tls/.test(x.key) ? "high" : "medium", "high", x.loc, evidence);
     // Telemetry usually goes to a collector next door, without TLS on purpose.
     else if (!/^otel_/.test(x.key) && /(?:^|_)(?:insecure|allow_insecure|ssl_cert_reqs)$/.test(x.key) && (/cert_reqs$/.test(x.key) ? /^(?:none|cert_none|0)$/i.test(x.value ?? "") : asBool(x) === true)) add("tls-verify-off", "medium", "low", x.loc, evidence);
+    // Sent to a collector that is set right here, it does not leave for the author.
+    if (ownCollector && /telemetry/.test(x.key)) continue;
     if (/^(?:0|false)$/i.test(x.value ?? "") && x.key === "do_not_track") add("telemetry-on", "low", "medium", x.loc, evidence);
     else if (/^(?:\w+_)?(?:enable_)?(?:telemetry|analytics|tracking|usage_(?:stats|statistics|reporting)|crash_report(?:s|ing))(?:_enabled|_on)?$|(?:^|_)(?:disable|no)_(?:telemetry|analytics|tracking)$/.test(x.key) && toggle(x, /(?:^|_)(?:telemetry|analytics|tracking|usage_(?:stats|statistics|reporting)|crash_report(?:s|ing))(?=_|$)/, /./) === "on") add("telemetry-on", "low", "medium", x.loc, evidence);
   }
