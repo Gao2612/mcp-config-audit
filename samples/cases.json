@@ -251,6 +251,14 @@
     ]
   },
   {
+    "path": "should-flag/env-defaults",
+    "about": "An env file to copy opens the server and switches the sign-in off",
+    "expect": [
+      "no-auth-exposed:medium",
+      "cors-any:medium"
+    ]
+  },
+  {
     "path": "should-flag/bundle-newest",
     "about": "A bundle that starts whatever version of the package is newest",
     "expect": [
@@ -335,6 +343,11 @@
   {
     "path": "should-pass/readme-start",
     "about": "Start commands in a README for this machine, next to logs, clients and other programs",
+    "expect": []
+  },
+  {
+    "path": "should-pass/env-local",
+    "about": "An env file for this machine, with placeholders and a local database",
     "expect": []
   },
   {

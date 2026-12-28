@@ -100,10 +100,16 @@ export function inboundAuth(s: ServerDecl): Setting | undefined {
   });
 }
 
+/** A sign-in that the env file has a line for, and leaves empty or commented out. */
+export function blankSignIn(s: ServerDecl): Setting | undefined {
+  const own = signIn(s);
+  return [...s.settings.filter((x) => x.origin === "env" && x.value?.trim() === ""), ...s.shown].find((x) => isSecretName(x.name) && own(x));
+}
+
 /** Credentials the server uses towards other services. Whoever can call its tools borrows them. */
 export function outboundCredentials(s: ServerDecl): string[] {
   const own = signIn(s);
-  return [...new Set(s.settings.filter((x) => x.origin === "env" && isSecretName(x.name) && !own(x) && !isGenerated(x)).map((x) => x.name))];
+  return [...new Set(s.settings.filter((x) => x.origin === "env" && !(s.kind === "env-file" && x.value === "") && isSecretName(x.name) && !own(x) && !isGenerated(x)).map((x) => x.name))];
 }
 
 /** A local program that only passes calls on to a remote server. */

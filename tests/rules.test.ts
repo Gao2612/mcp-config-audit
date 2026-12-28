@@ -231,6 +231,15 @@ test("only a sign-in to this server counts as one, not a token for another servi
   assert.match(lent.findings.find((f) => f.check === "no-auth-exposed")!.evidence, /DATADOG_HTTP_AUTH_TOKEN/);
 });
 
+test("a readable CSRF cookie and callers without a certificate are ordinary", () => {
+  const read = (env: object) => checks(auditFiles(mcp({ command: "notes", env })));
+  assert.deepEqual(read({ CSRF_COOKIE_HTTPONLY: "false" }), []);
+  assert.deepEqual(read({ MCP_SSL_KEYFILE: "key.pem", MCP_SSL_CERT_REQS: "0" }), []);
+  for (const name of ["CSRF_ENABLED", "CSRF_HEADER_CHECK", "CSRF_COOKIE_SECURE"]) assert.deepEqual(read({ [name]: "false" }), ["csrf-off:medium"], name);
+  assert.deepEqual(read({ MCP_SSL_CERT_REQS: "0" }), ["tls-verify-off:medium"]);
+  assert.deepEqual(read({ REDIS_SSL_KEYFILE: "key.pem", REDIS_SSL_CERT_REQS: "none" }), ["tls-verify-off:medium"]);
+});
+
 test("telemetry that goes to a collector next door is not a finding", () => {
   const read = (env: object) => checks(auditFiles(mcp({ command: "notes", env })));
   assert.deepEqual(read({ ENABLE_TELEMETRY: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4317" }), []);

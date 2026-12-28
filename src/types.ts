@@ -31,6 +31,8 @@ export interface Setting {
   value: string | undefined;
   origin: "arg" | "env" | "header" | "default";
   loc: Loc;
+  /** From an env file that Git leaves out, which is where a credential belongs. */
+  local?: boolean;
 }
 
 export interface Arg {
@@ -96,7 +98,8 @@ export type ServerKind =
   | "dockerfile"
   | "package-script"
   | "smithery"
-  | "documentation";
+  | "documentation"
+  | "env-file";
 
 /** One MCP server as one file describes it. */
 export interface ServerDecl {
@@ -130,8 +133,12 @@ export interface ServerDecl {
   hostNetwork: Loc | undefined;
   /** The server runs in a container, so its listen address is the container's. */
   container: boolean;
-  /** Settings also come from somewhere this file does not show, such as `env_file`. */
+  /** Settings also come from somewhere this file does not show, such as an env file that is not here. */
   unseenSettings: string | undefined;
+  /** Settings that an env file only shows, commented out. */
+  shown: Setting[];
+  /** Env files it is started with, a later one before an earlier one. */
+  envFiles: Arg[];
   /** Development or test entry. */
   dev: boolean;
   /** Shown in documentation, `warned` when the words before it say not to do it. */

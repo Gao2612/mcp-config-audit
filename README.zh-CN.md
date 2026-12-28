@@ -18,6 +18,7 @@
 - **server 清单：** MCP 官方登记处的 `server.json`、扩展包的 `manifest.json`，以及打包好的 `.mcpb` / `.dxt`
 - **工具列表：** 保存下来的 `tools/list` 结果或 server card
 - **部署文件：** Compose（连同它 `include` 和 `extends` 的文件）、Dockerfile、`docker run` 参数、`smithery.yaml`，以及 MCP server 项目里 `package.json` 的脚本
+- **环境变量文件：** MCP 项目里的 `.env`、`.env.example` 这类文件，以及 Compose、`docker run`、客户端或 npm 脚本启动 server 时读的那些
 - **安装说明：** `README`、`llms-install.md` 这类说明里让人照抄的客户端配置，`claude mcp add`、`docker run` 这类命令，以及手动启动 server 的命令，比如 `npx some-mcp --host 0.0.0.0`
 
 ## 查什么
@@ -68,7 +69,7 @@ node dist/cli.js . --exclude tests --fail-on high
 
 安装说明里的示例只是一种写法，所以大多数问题最高只算 medium。重复的示例只算一次，同一文件夹的说明里敞开端口也只算一次，敞开但带令牌的只作提示，文字里已经提醒不要照做的只作提示。
 
-没找到 MCP 配置、只找到说明里的示例，或有配置文件没能完整读取（文件损坏、超过 2 MB、链接指到文件夹外面）时，不给分。这些情况下 `--fail-on` 都算失败，所以空扫描不会被当成没问题。
+没找到 MCP 配置、只找到说明里的示例或环境变量文件，或有配置文件没能完整读取（文件损坏、超过 2 MB、链接指到文件夹外面）时，不给分。这些情况下 `--fail-on` 都算失败，所以空扫描不会被当成没问题。
 
 ## 自测
 
@@ -83,8 +84,9 @@ npm run self-test
 - **看不到代码里的鉴权。** “没有配置鉴权”只表示配置里没写，下结论前请再看一下 server 本身。
 - **不联网。** server 实际发出的工具描述可能和文件里的不一样，可以把它的 `tools/list` 结果存下来一起审计。
 - **认的是说法，不是意思。** `CA-004` 认识中英文的常见说法，“忽略之前的指令”另外还认八种语言，换一种新说法就可能漏掉。
-- **还不读：** `.env`、Kubernetes 和 Helm 文件。说明里的启动命令，只有程序、包或模块名里带 MCP，或在 MCP 项目里启动脚本时才会读。
+- **还不读：** Kubernetes 和 Helm 文件。说明里的启动命令，只有程序、包或模块名里带 MCP，或在 MCP 项目里启动脚本时才会读。
 - **会跳过：** 装好或构建出来的代码，比如 `node_modules`、`vendor`、`dist`、`build`。要查的话，直接把命令指向那个文件夹。
+- **单独一个环境变量文件看不出 server 怎么启动，** 所以除了密钥，最高只算 medium。`.env` 已被 Git 忽略时，密钥放在里面是对的，不会报。
 - 有已知漏洞的版本，以及安装包以外没锁版本的包，留给其他工具查。
 
 ## 许可

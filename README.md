@@ -18,6 +18,7 @@ Read an MCP server's manifest and configuration **before** you connect to it or 
 - **Server manifests:** the MCP registry's `server.json`, bundle `manifest.json`, and packed `.mcpb` / `.dxt` files
 - **Tool lists:** a saved `tools/list` answer or a server card
 - **Deployment:** Compose files with what they `include` and `extends`, Dockerfiles, `docker run` arguments, `smithery.yaml`, and the scripts of a `package.json` that belongs to an MCP server
+- **Env files:** `.env`, `.env.example` and the like in an MCP project, and the ones that a Compose file, `docker run`, a client or an npm script starts a server with
 - **Install guides:** the client configuration that a `README`, `llms-install.md` or similar guide tells people to copy, commands such as `claude mcp add` and `docker run`, and commands that start a server by hand, such as `npx some-mcp --host 0.0.0.0`
 
 ## What it checks
@@ -78,7 +79,7 @@ The score starts at 100. A critical finding takes 45 off, a high one 20, a mediu
 
 In an install guide, most findings count as medium at most, because an example shows one way to do it. A repeated example counts once, an open port counts once per guide folder, an open port with a token is a hint, and an example that the text warns against is a hint.
 
-There is no score when no MCP configuration was found, when only examples in guides were found, or when a configuration file could not be read in full: broken, larger than 2 MB, or a link that leaves the folder. `--fail-on` fails in all of these cases, so an empty scan never passes for a clean one.
+There is no score when no MCP configuration was found, when only examples in guides or env files were found, or when a configuration file could not be read in full: broken, larger than 2 MB, or a link that leaves the folder. `--fail-on` fails in all of these cases, so an empty scan never passes for a clean one.
 
 ## Self-test
 
@@ -93,8 +94,9 @@ This audits the files in [`samples/`](samples), some that must be flagged and so
 - **Authentication in code is not visible.** "No authentication configured" means that the configuration does not show any. Check the server before you rely on it.
 - **Nothing is contacted.** A server can send other tool descriptions than the ones in its files. Save its `tools/list` answer and audit that too.
 - **Phrases, not meaning.** `CA-004` knows common wordings in English and Chinese, and "ignore previous instructions" in eight more languages. A new wording gets past it.
-- **Not read yet:** `.env` files and Kubernetes and Helm files. Start commands in a guide are read when the program, package or module is named after MCP, or when they start a script in an MCP project.
+- **Not read yet:** Kubernetes and Helm files. Start commands in a guide are read when the program, package or module is named after MCP, or when they start a script in an MCP project.
 - **Left out:** installed and built code, such as `node_modules`, `vendor`, `dist` and `build`. Point the command at one of them to audit it.
+- **Env files on their own do not show how a server is started.** Their findings count as medium at most, credentials aside. A credential in a `.env` that Git ignores is where it belongs and is not reported.
 - Known-vulnerable versions, and unpinned packages outside bundles, are left to other tools.
 
 ## License

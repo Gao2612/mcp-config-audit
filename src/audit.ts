@@ -4,12 +4,13 @@ import path from "node:path";
 import { CHECKS } from "./checks.js";
 import { readBundleManifest } from "./bundle.js";
 import { examples, isGuide } from "./docs.js";
-import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, isComposeFile } from "./extract.js";
+import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
+import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer } from "./extract.js";
 import { evaluate } from "./rules.js";
 import { shellServers } from "./shell.js";
 import { parseToml } from "./toml.js";
 import { type Origin, parseJson, parseYaml, type ParsedDoc, props, makeDoc } from "./tree.js";
-import { SEVERITY_RANK, type AuditResult, type Finding, type Grade, type ServerDecl, type Severity, type SkippedFile } from "./types.js";
+import { SEVERITY_RANK, type AuditResult, type Finding, type Grade, type ServerDecl, type Setting, type Severity, type SkippedFile } from "./types.js";
 import { VERSION } from "./version.js";
 
 export interface AuditOptions {
@@ -22,6 +23,8 @@ export interface AuditOptions {
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_PEEK_BYTES = 64 * 1024 * 1024;
+/** How many variables are copied into servers, for a file that starts thousands of them with one long env file. */
+const MAX_FILLED = 200_000;
 const MAX_BUNDLE_BYTES = 200 * 1024 * 1024;
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", "target", "vendor", ".venv", "venv", "__pycache__", ".next", "coverage", "site-packages", ".tox"]);
 const SKIP_JSON = /^(?:package-lock|npm-shrinkwrap|tsconfig[\w.-]*|composer\.lock|renovate|\.eslintrc|\.prettierrc|turbo|lerna|angular|nx)\.json$|\.tsbuildinfo$/i;
@@ -53,7 +56,8 @@ export function audit(options: AuditOptions): AuditResult {
   const servers: ServerDecl[] = [];
   const hits: Finding[] = [];
   const projects = new ProjectIndex(base);
-  const queue: Job[] = files.map((file) => ({ file }));
+  const envFiles = files.filter((file) => isEnvFile(path.basename(file)));
+  const queue: Job[] = files.filter((file) => !isEnvFile(path.basename(file))).map((file) => ({ file }));
   const queued = new Set(files);
   const refer: Refer = (from, ref, matters) => {
     const file = path.resolve(path.dirname(from), ref.file);
@@ -65,23 +69,29 @@ export function audit(options: AuditOptions): AuditResult {
       if (matters) unread.push({ file: toRelative(base, from), reason: `it takes settings from ${ref.file.slice(0, 200)}, which ${problem}` });
     } else queue.push({ file, compose: true, service: ref.service });
   };
-  for (const job of queue) {
-    const file = job.file;
+  const settings = new EnvIndex(base, options.exclude ?? []);
+  const take = (file: string, read: (rel: string) => ServerDecl[]): void => {
     const rel = toRelative(base, file);
     let found: ServerDecl[] = [];
     try {
-      found = readFile(job, rel, single, projects, unread, refer);
-      for (const s of found) expandNested(s);
+      found = read(rel);
+      for (const s of found) {
+        expandNested(s);
+        settings.fill(s, file);
+      }
       append(hits, collect(found));
     } catch (e) {
       // One file made to break the audit must not hide what is in the others.
       unread.push({ file: rel, reason: `could not be audited: ${e instanceof Error ? e.message.split("\n")[0] : "unknown error"}` });
-      continue;
+      return;
     }
-    if (found.length === 0) continue;
+    if (found.length === 0) return;
     append(servers, found);
     audited.push({ file: found[0].loc.file, kinds: [...new Set(found.map((s) => s.kind))], servers: [...new Set(found.map((s) => s.name))] });
-  }
+  };
+  for (const job of queue) take(job.file, (rel) => readFile(job, rel, single, projects, unread, refer));
+  // What a server above was started with was looked at there, with the rest of what it is started with.
+  for (const file of envFiles) if (!settings.used.has(file)) take(file, (rel) => readEnvFile(file, rel, single || projects.isMcp(path.dirname(file)), settings, unread));
 
   const guides = new Set(audited.filter((a) => a.kinds.includes("documentation")).map((a) => a.file));
   const all = foldExamples(inOrder(hits), guides);
@@ -95,8 +105,8 @@ export function audit(options: AuditOptions): AuditResult {
       ? "no MCP configuration was found"
       : unread.length > 0
         ? `${unread.length} configuration file${unread.length > 1 ? "s were" : " was"} not read in full: ${unread.slice(0, 5).map((u) => `${u.file} (${u.reason})`).join(", ")}${unread.length > 5 ? ` and ${unread.length - 5} more` : ""}`
-        : audited.length === guides.size
-          ? "only examples in documentation were found, no configuration"
+        : audited.every((a) => guides.has(a.file) || a.kinds.includes("env-file"))
+          ? `only ${[...(guides.size > 0 ? ["examples in documentation"] : []), ...(audited.length > guides.size ? ["env files"] : [])].join(" and ")} were found, no configuration`
           : undefined;
   // Scored on everything that was found, whatever the report leaves out.
   const score = ungraded ? null : Math.max(0, 100 - all.reduce((sum, f) => sum + WEIGHT[f.severity], 0));
@@ -323,7 +333,7 @@ function isDockerfile(name: string): boolean {
 }
 
 function isCandidate(name: string): boolean {
-  return (/\.(?:json|jsonc|json5)$/i.test(name) && !SKIP_JSON.test(name)) || /\.ya?ml$/i.test(name) || /\.toml$/i.test(name) || isDockerfile(name) || /\.(?:mcpb|dxt)$/i.test(name) || isGuide(name);
+  return (/\.(?:json|jsonc|json5)$/i.test(name) && !SKIP_JSON.test(name)) || /\.ya?ml$/i.test(name) || /\.toml$/i.test(name) || isDockerfile(name) || /\.(?:mcpb|dxt)$/i.test(name) || isGuide(name) || isEnvFile(name);
 }
 
 function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[], refer: Refer): ServerDecl[] {
@@ -394,8 +404,77 @@ function readGuide(text: string, rel: string, inMcpProject: boolean): ServerDecl
     return parsed.roots
       .flatMap((r) => extractServers(parsed.doc, r, ""))
       .filter((s) => s.kind === "client-config")
-      .map((s) => ({ ...s, kind: "documentation" as const, example: x.warned ? ("warned" as const) : ("plain" as const) }));
+      .map((s) => ({ ...s, envFiles: [], unseenSettings: s.envFiles.length > 0 ? "an env file" : s.unseenSettings, kind: "documentation" as const, example: x.warned ? ("warned" as const) : ("plain" as const) }));
   });
+}
+
+/** An env file on its own does not say how the server is started, only what it is told. */
+function readEnvFile(file: string, rel: string, inMcpProject: boolean, env: EnvIndex, unread: SkippedFile[]): ServerDecl[] {
+  const found = env.read(file);
+  if (found === undefined) {
+    if (inMcpProject) unread.push({ file: rel, reason: `could not be opened, or is larger than ${MAX_BYTES / 1024 / 1024} MB` });
+    return [];
+  }
+  // Elsewhere `HOST` is about the program around it.
+  const relevant = (x: Setting): boolean => inMcpProject || /(?:^|_)mcp(?:_|$)/.test(x.key);
+  const about = found.set.filter(relevant);
+  if (about.length === 0) return [];
+  const s = newServer(path.basename(file), "env-file", about[0].loc);
+  append(s.settings, about);
+  append(s.shown, found.shown.filter(relevant));
+  if (isEnvTemplate(path.basename(file))) s.example = "plain";
+  return [s];
+}
+
+/** Env files that servers are started with. */
+class EnvIndex {
+  readonly used = new Set<string>();
+  private readonly known = new Map<string, ReturnType<typeof readEnv> | undefined>();
+  private readonly git = new Map<string, Buffer | undefined>();
+  private filled = 0;
+  constructor(private readonly base: string, private readonly exclude: string[]) {}
+
+  read(file: string): ReturnType<typeof readEnv> | undefined {
+    if (!this.known.has(file)) this.known.set(file, this.load(file));
+    return this.known.get(file);
+  }
+
+  private load(file: string): ReturnType<typeof readEnv> | undefined {
+    let text: string;
+    try {
+      if (!isFile(file) || fs.statSync(file).size > MAX_BYTES) return undefined;
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      return undefined;
+    }
+    const local = !isEnvTemplate(path.basename(file)) && staysLocal(this.base, file, this.git);
+    const { set, shown } = readEnv(makeDoc(toRelative(this.base, file), text));
+    return { set: set.map((x) => ({ ...x, local })), shown };
+  }
+
+  /** Adds what a server's env files say. What the server sets itself wins, and so does a later file. */
+  fill(s: ServerDecl, from: string): void {
+    const names = new Set(s.settings.filter((x) => x.origin === "env").map((x) => x.name));
+    for (const ref of [...s.envFiles].reverse()) {
+      const file = this.find(ref.value, path.dirname(from));
+      const found = file && this.read(file);
+      if (!file || !found || (this.filled += found.set.length + found.shown.length) > MAX_FILLED) {
+        if (s.unseenSettings !== CLIENT_SIGN_IN) s.unseenSettings = "an env file";
+        continue;
+      }
+      this.used.add(file);
+      for (const x of found.set) if (!names.has(x.name)) s.settings.push(x);
+      for (const x of found.set) names.add(x.name);
+      append(s.shown, found.shown);
+    }
+  }
+
+  private find(ref: string, dir: string): string | undefined {
+    const workspace = CLIENT_DIR.test(path.basename(dir)) ? path.dirname(dir) : dir;
+    const name = ref.replace(/^\$\{(?:workspaceFolder|workspaceRoot|PWD)\}|^\$PWD(?=\/)/, workspace);
+    if (/[$%]/.test(name)) return undefined;
+    return [workspace, dir].map((d) => path.resolve(d, name)).find((f) => isFile(f) && !outside(this.base, f) && !excluded(toRelative(this.base, f), this.exclude));
+  }
 }
 
 function readBundle(file: string, rel: string, unread: SkippedFile[]): ServerDecl[] {

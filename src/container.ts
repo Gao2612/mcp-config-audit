@@ -44,7 +44,7 @@ export interface ContainerRun {
   publishes: Publish[];
   isolationOff: Arg[];
   hostNetwork: Loc | undefined;
-  envFile: boolean;
+  envFiles: Arg[];
   image: string | undefined;
   /** What the container runs, after the image name. */
   rest: Arg[];
@@ -60,7 +60,7 @@ export function readContainerRun(args: Arg[]): ContainerRun | undefined {
     publishes: [],
     isolationOff: [],
     hostNetwork: undefined,
-    envFile: false,
+    envFiles: [],
     image: undefined,
     rest: []
   };
@@ -104,7 +104,7 @@ function readOption(run: ContainerRun, name: string, value: string, loc: Loc): v
       break;
     }
     case "--env-file":
-      run.envFile = true;
+      run.envFiles.push({ value, loc });
       break;
     case "-v":
     case "--volume": {
