@@ -96,7 +96,7 @@ This audits the files in [`samples/`](samples), some that must be flagged and so
 - **Phrases, not meaning.** `CA-004` knows common wordings in English and Chinese, and "ignore previous instructions" in eight more languages. A new wording gets past it.
 - **Not read yet:** Kubernetes and Helm files. Start commands in a guide are read when the program, package or module is named after MCP, or when they start a script in an MCP project.
 - **Left out:** installed and built code, such as `node_modules`, `vendor`, `dist` and `build`. Point the command at one of them to audit it.
-- **Env files on their own do not show how a server is started.** Their findings count as medium at most, credentials aside. A credential in a `.env` that Git ignores is where it belongs and is not reported.
+- **Env files on their own do not show how a server is started.** Their findings count as medium at most, credentials aside. A credential in a `.env` that Git ignores is where it belongs and is not reported, but only inside the Git repository: a copy without its `.git` folder has been handed on.
 - Known-vulnerable versions, and unpinned packages outside bundles, are left to other tools.
 
 ## License

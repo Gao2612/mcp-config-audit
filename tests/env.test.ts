@@ -55,15 +55,18 @@ test("env files: in another project only what is named after MCP counts, and the
 
 test("env files: a credential belongs in one that Git leaves out, and nowhere else", () => {
   const secret = `GITHUB_TOKEN=${KEY}\n`;
-  const at = (files: Record<string, string>) => checks(auditFiles({ ...SDK, ...files }));
+  const at = (files: Record<string, string>) => checks(auditFiles({ ...SDK, ".git/HEAD": "ref: refs/heads/main\n", ...files }));
   assert.deepEqual(at({ ".env": secret }), ["secret-literal:high"]);
+  // A copy without its repository, such as a published package, has been handed on already.
+  assert.deepEqual(checks(auditFiles({ ...SDK, ".env": secret, ".gitignore": ".env\n" })), ["secret-literal:high"]);
+  assert.deepEqual(checks(auditFiles({ ...SDK, ".env": secret, ".gitignore": ".env\n", ".git/x": "" })), ["secret-literal:high"]);
   for (const rules of [".env\n", ".env*\n!.env.example\n", "/.env\n", "**/.env\n", "*.env\n"]) assert.deepEqual(at({ ".env": secret, ".gitignore": rules }), [], rules);
   for (const rules of ["node_modules\n", ".env\n!.env\n", "# .env\n", "config/.env\n"]) assert.deepEqual(at({ ".env": secret, ".gitignore": rules }), ["secret-literal:high"], rules);
   assert.deepEqual(at({ "secrets/.env": secret, ".gitignore": "secrets/\n" }), []);
   // Ignored later, but already in the repository.
   const entry = Buffer.concat([Buffer.alloc(60), Buffer.from([0, 4]), Buffer.from(".env\0\0\0\0")]);
   const other = Buffer.concat([Buffer.alloc(60), Buffer.from([0, 9]), Buffer.from("test/.env\0")]);
-  const held = (index: Buffer) => checks(auditFiles({ ...SDK, ".env": secret, ".gitignore": ".env\n", ".git/index": index }));
+  const held = (index: Buffer) => checks(auditFiles({ ...SDK, ".env": secret, ".gitignore": ".env\n", ".git/HEAD": "ref: refs/heads/main\n", ".git/index": index }));
   assert.deepEqual(held(entry), ["secret-literal:high"]);
   assert.deepEqual(held(other), []);
   // Being ignored does not close a port.
@@ -98,6 +101,22 @@ test("env files: what a server is started with is read together with the rest", 
   const script = (file: string) => checks(auditFiles({ "package.json": { ...SDK["package.json"], scripts: { start: "node --env-file=.env dist/index.js" } }, ".env": file }));
   assert.ok(script("HOST=0.0.0.0\n").includes("no-auth-exposed:medium"));
   assert.deepEqual(script("HOST=127.0.0.1\n"), []);
+});
+
+test("env files: one that is named on the command line and is not here takes nothing off", () => {
+  const start = (args: string[], files = {}) => auditFiles({ "mcp.json": { mcpServers: { notes: { command: "node", args: [...args, "server.js", "--host", "0.0.0.0"] } } }, ...files });
+  const open = ["bind-all:high", "no-auth-exposed:high"];
+  assert.deepEqual(checks(start([])), open);
+  for (const args of [["--env-file=.env"], ["--env-file", "missing.env"], ["--env-file-if-exists=.env"], ["--env-file=/etc/notes.env"], ["--env-file=../.env"]]) {
+    const r = start(args);
+    assert.deepEqual(checks(r), open, args.join(" "));
+    assert.match(r.findings.find((f) => f.check === "no-auth-exposed")!.evidence, /env, which was not found here, may hold the token/);
+  }
+  // One that is here decides, but not by what it has commented out.
+  assert.deepEqual(checks(start(["--env-file=.env"], { ".env": "MCP_AUTH_TOKEN=${T}\n" })), ["bind-all:medium"]);
+  assert.deepEqual(checks(start(["--env-file=.env"], { ".env": "# AUTH_REQUIRED=true\n" })), open);
+  // A Compose file says where its settings are, and that stays a hint.
+  assert.ok(checks(auditFiles(compose("    env_file: .env\n"))).includes("no-auth-exposed:low"));
 });
 
 test("env files are read the way dotenv does it", () => {

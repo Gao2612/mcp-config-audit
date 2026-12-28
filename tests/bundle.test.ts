@@ -28,6 +28,21 @@ test("a bundle that fetches whatever version is newest is reported", () => {
   ]) assert.deepEqual(line(text), ["launch-unpinned:medium"], text);
 });
 
+test("a bundle that fetches the newest version from inside a shell is reported as well", () => {
+  const shell = (command: string, ...args: string[]) => bundle({ command, args });
+  for (const line of ["npx -y notes-mcp", "cd /tmp && npx -y notes-mcp", "exec npx -y notes-mcp@latest", "FOO=1 uvx notes-mcp", "test -d x || npx notes-mcp; true"]) {
+    assert.deepEqual(shell("bash", "-c", line), ["launch-unpinned:medium"], line);
+    assert.deepEqual(shell("/bin/sh", "-lc", line), ["launch-unpinned:medium"], line);
+  }
+  assert.deepEqual(shell("cmd", "/c", "npx -y notes-mcp"), ["launch-unpinned:medium"]);
+  assert.deepEqual(shell("cmd.exe", "/d", "/s", "/c", "npx", "-y", "notes-mcp"), ["launch-unpinned:medium"]);
+  assert.deepEqual(shell("powershell", "-NoProfile", "-Command", "npx -y notes-mcp"), ["launch-unpinned:medium"]);
+  assert.deepEqual(shell("/usr/bin/env", "npx", "-y", "notes-mcp"), ["launch-unpinned:medium"]);
+  assert.deepEqual(shell("bash", "-c", "bash -c 'npx -y notes-mcp'"), ["launch-unpinned:medium"]);
+
+  for (const line of ["npx -y notes-mcp@1.4.2", "cd ${__dirname} && node index.js", "uvx notes-mcp==1.4.2", "node index.js --note 'npx -y notes-mcp'"]) assert.deepEqual(shell("bash", "-c", line), [], line);
+});
+
 test("a bundle that ships its server, or names one version, is fine", () => {
   for (const text of [
     "node ${__dirname}/index.js",

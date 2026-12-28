@@ -447,7 +447,7 @@ class EnvIndex {
     } catch {
       return undefined;
     }
-    const local = !isEnvTemplate(path.basename(file)) && staysLocal(this.base, file, this.git);
+    const local = !isEnvTemplate(path.basename(file)) && staysLocal(file, this.git);
     const { set, shown } = readEnv(makeDoc(toRelative(this.base, file), text));
     return { set: set.map((x) => ({ ...x, local })), shown };
   }
@@ -459,7 +459,9 @@ class EnvIndex {
       const file = this.find(ref.value, path.dirname(from));
       const found = file && this.read(file);
       if (!file || !found || (this.filled += found.set.length + found.shown.length) > MAX_FILLED) {
-        if (s.unseenSettings !== CLIENT_SIGN_IN) s.unseenSettings = "an env file";
+        // Any command can name a file that is not here, so that alone makes nothing less severe.
+        if (ref.fromCommand) s.missingEnvFile = ref.value;
+        else if (s.unseenSettings !== CLIENT_SIGN_IN) s.unseenSettings = "an env file";
         continue;
       }
       this.used.add(file);

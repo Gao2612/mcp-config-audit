@@ -137,8 +137,10 @@ export interface ServerDecl {
   unseenSettings: string | undefined;
   /** Settings that an env file only shows, commented out. */
   shown: Setting[];
+  /** An env file that the start command names and that was not found. */
+  missingEnvFile: string | undefined;
   /** Env files it is started with, a later one before an earlier one. */
-  envFiles: Arg[];
+  envFiles: (Arg & { fromCommand?: boolean })[];
   /** Development or test entry. */
   dev: boolean;
   /** Shown in documentation, `warned` when the words before it say not to do it. */

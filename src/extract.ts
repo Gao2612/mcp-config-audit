@@ -32,6 +32,7 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     container: false,
     unseenSettings: undefined,
     shown: [],
+    missingEnvFile: undefined,
     envFiles: [],
     dev: false,
     example: undefined,
@@ -231,7 +232,7 @@ function fromEntry(doc: TextDoc, name: string, loc: Loc, node: TNode): ServerDec
 const SHELL_STEP = /^(?:cd|echo|mkdir|sleep|set|source|\.|true|printf|test|wait|trap)$/;
 
 /** One command line can start several programs: `cd /srv && server --port 1`. */
-function splitChain(words: string[]): string[][] {
+export function splitChain(words: string[]): string[][] {
   const parts: string[][] = [[]];
   for (const w of words) {
     if (/^(?:&&|\|\||;|\||&)$/.test(w)) parts.push([]);
@@ -293,7 +294,7 @@ export function applyCommand(s: ServerDecl, words: Arg[]): void {
 
 /** `UVICORN_ARGS="--host 0.0.0.0"` is a command line inside a variable, and `node --env-file=.env` reads more of them. */
 export function expandNested(s: ServerDecl): void {
-  for (const x of s.settings) if (x.origin === "arg" && x.value && /^env_file(?:_if_exists)?$/.test(x.key)) s.envFiles.push({ value: x.value, loc: x.loc });
+  for (const x of s.settings) if (x.origin === "arg" && x.value && /^env_file(?:_if_exists)?$/.test(x.key)) s.envFiles.push({ value: x.value, loc: x.loc, fromCommand: true });
   for (const x of [...s.settings]) {
     if (x.origin === "header" || !x.value || !/(?:^|_)(?:args|arguments|opts|options|flags|cmd|command)$/.test(x.key) || !/^\s*--?[A-Za-z]/.test(x.value)) continue;
     append(s.settings, settingsFromArgs(splitCommand(x.value).map((value) => ({ value, loc: x.loc }))));

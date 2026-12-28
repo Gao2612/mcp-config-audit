@@ -244,6 +244,11 @@ export function unwrapShell(words: string[]): string[] {
     if (at > 0 && words.length > at + 1) return splitCommand(words.slice(at + 1).join(" "));
     if (encoded > 0 && words[encoded + 1]) return splitCommand(Buffer.from(words[encoded + 1], "base64").toString("utf16le"));
   }
-  if (words.length >= 3 && /(?:^|[\\/])(?:ba|z|da|a)?sh$/.test(words[0]) && /^-\w*c$/.test(words[1])) return splitCommand(spaceOperators(words[2]));
+  if (/(?:^|[\\/])(?:ba|z|da|a|k|fi)?sh$/.test(words[0] ?? "")) {
+    // `bash -e -o pipefail -c "…"`
+    let at = 1;
+    while (at < words.length && /^[-+]/.test(words[at]) && !/^-\w*c$/.test(words[at])) at += /^[-+]\w*[oO]$/.test(words[at]) ? 2 : 1;
+    if (/^-\w*c$/.test(words[at] ?? "") && words[at + 1] !== undefined) return splitCommand(spaceOperators(words[at + 1]));
+  }
   return words;
 }

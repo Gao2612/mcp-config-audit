@@ -1,3 +1,5 @@
+import { splitCommand, unwrapShell } from "./container.js";
+import { splitChain } from "./extract.js";
 import type { Arg } from "./types.js";
 
 /** Options that are followed by a value. */
@@ -5,10 +7,24 @@ const NPM_VALUE = /^(?:-c|--call|--registry|--cache|--prefix|-w|--workspace)$/;
 const PY_VALUE = /^(?:--with|--with-editable|--with-requirements|-p|--python|--index|--index-url|--default-index|--extra-index-url|--refresh-package|--cache-dir|--directory|--project|--env-file|--pip-args)$/;
 const DOCKER_FLAG = /^(?:--(?:rm|init|interactive|tty|detach|privileged|read-only|no-healthcheck|quiet|publish-all)|-[itdqP]+)$/;
 
+/** Words in front of a program that do not change which one it is. */
+const IN_FRONT = /^(?:(?:.*\/)?env|cross-env|exec|sudo|nohup|time|then|do|else|!|[({]|(?:.*[\\/])?cmd(?:\.exe)?|\/[a-z])$|^[A-Za-z_]\w*=/i;
+
 /** The package or image that a start command fetches without naming one exact version of it. */
-export function unpinnedPackage(launch: Arg[]): Arg | undefined {
+export function unpinnedPackage(launch: Arg[], depth = 0): Arg | undefined {
   let words = launch;
-  while (words.length > 0 && (/^(?:env|cross-env|exec|sudo|cmd(?:\.exe)?|\/c)$/i.test(words[0].value) || /^[A-Za-z_]\w*=/.test(words[0].value))) words = words.slice(1);
+  while (words.length > 0 && IN_FRONT.test(words[0].value)) words = words.slice(1);
+  const values = words.map((a) => a.value);
+  // `npx -y server` in one word, as after `cmd /c`.
+  const inner = values.length === 1 && /\s/.test(values[0]) ? splitCommand(values[0]) : unwrapShell(values);
+  if (inner !== values && depth < 5) {
+    const loc = words[words.length - 1].loc;
+    for (const part of splitChain(inner)) {
+      const found = unpinnedPackage(part.map((value) => ({ value, loc })), depth + 1);
+      if (found) return found;
+    }
+    return undefined;
+  }
   const program = (words[0]?.value ?? "").replace(/^.*[\\/]/, "").replace(/\.(?:cmd|exe)$/i, "");
   const rest = words.slice(1);
   const sub = rest[0]?.value;
