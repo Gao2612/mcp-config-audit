@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notes-mcp
+spec:
+  selector:
+    matchLabels:
+      app: notes-mcp
+  template:
+    metadata:
+      labels:
+        app: notes-mcp
+    spec:
+      serviceAccountName: notes-mcp
+      containers:
+        - name: notes-mcp
+          image: registry.example/acme/notes-mcp:1.2.0
+          args: ["--transport", "http", "--port", "8000"]
+          env:
+            - name: MCP_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: notes-mcp
+                  key: token
+          securityContext:
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notes-mcp
+spec:
+  selector:
+    app: notes-mcp
+  ports:
+    - port: 80
+      targetPort: 8000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: website
+spec:
+  type: LoadBalancer
+  selector:
+    app: website
+  ports:
+    - port: 80
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: notes-mcp
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - kind: ServiceAccount
+    name: notes-mcp

@@ -99,7 +99,8 @@ export type ServerKind =
   | "package-script"
   | "smithery"
   | "documentation"
-  | "env-file";
+  | "env-file"
+  | "kubernetes";
 
 /** One MCP server as one file describes it. */
 export interface ServerDecl {

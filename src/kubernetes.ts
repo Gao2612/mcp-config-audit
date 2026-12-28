@@ -1,0 +1,308 @@
+import { append } from "./append.js";
+import { applyCommand, INFRASTRUCTURE, MCP_VARIABLE, newServer } from "./extract.js";
+import { makeSetting } from "./settings.js";
+import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode } from "./tree.js";
+import type { Arg, Loc, Mount, Publish, ServerDecl, Setting } from "./types.js";
+
+/** One object of a manifest, and the file it is written in. */
+export interface KubeObject {
+  doc: TextDoc;
+  node: TNode;
+}
+
+interface Named extends KubeObject {
+  kind: string;
+  name: string;
+  namespace: string;
+}
+
+/** What `kubectl apply -f folder` would take from a file. */
+export function kubeObjects(doc: TextDoc, roots: TNode[]): KubeObject[] {
+  return roots.flatMap((node) => {
+    if (str(get(node, "kind")) === undefined || str(get(node, "apiVersion")) === undefined) return [];
+    return /List$/.test(str(get(node, "kind")) as string) ? items(get(node, "items")).map((n) => ({ doc, node: n })) : [{ doc, node }];
+  });
+}
+
+const WORKLOAD = /^(?:Pod|Deployment|StatefulSet|DaemonSet|ReplicaSet|Job|CronJob)$/;
+const MAX_SERVERS = 2000;
+/** Hostile files can put thousands of doors before every server, or thousands of settings into each. */
+const MAX_DOORS = 50;
+const MAX_FILLED = 200_000;
+
+/** The MCP servers that a set of manifests starts, with the services and settings around them. */
+export function extractKubernetes(objects: KubeObject[]): ServerDecl[] {
+  const all: Named[] = objects.map((o) => {
+    const meta = get(o.node, "metadata");
+    return { ...o, kind: str(get(o.node, "kind")) ?? "", name: str(get(meta, "name")) ?? "", namespace: str(get(meta, "namespace")) ?? "" };
+  });
+  const world = new World(all);
+  return all
+    .filter((o) => WORKLOAD.test(o.kind))
+    .flatMap((o) => {
+      const pod = podOf(o);
+      // An MCP project's folders also hold clusters to test it on, so the name has to say which one is the server.
+      return pod ? containersOf(pod.spec).filter((c) => namesMcp(o, c)).map((container) => ({ owner: o, pod, container })) : [];
+    })
+    .slice(0, MAX_SERVERS)
+    .map(({ owner, pod, container }) => server(owner, pod, container, world));
+}
+
+interface Pod {
+  labels: Map<string, string>;
+  spec: TNode;
+}
+
+function podOf(o: Named): Pod | undefined {
+  const spec = get(o.node, "spec");
+  const template = o.kind === "Pod" ? o.node : get(o.kind === "CronJob" ? get(get(spec, "jobTemplate"), "spec") : spec, "template");
+  const podSpec = get(template, "spec");
+  return podSpec ? { labels: pairs(get(get(template, "metadata"), "labels")), spec: podSpec } : undefined;
+}
+
+function containersOf(spec: TNode): TNode[] {
+  return items(get(spec, "containers"));
+}
+
+function pairs(node: TNode | undefined): Map<string, string> {
+  return new Map(props(node).map((p) => [p.key, str(p.value) ?? ""]));
+}
+
+function words(node: TNode | undefined, doc: TextDoc): Arg[] {
+  return items(node).flatMap((n) => (str(n) === undefined ? [] : [{ value: str(n) as string, loc: locOf(doc, n) }]));
+}
+
+function namesMcp(o: Named, container: TNode): boolean {
+  const name = str(get(container, "name")) ?? "";
+  // The image's own name, not the registry or the organization in front of it.
+  const image = (str(get(container, "image")) ?? "").replace(/@.*$/, "").replace(/^.*\/(?=[^/]*$)/, "");
+  if (/mcp/i.test(image) || /mcp/i.test(name)) return true;
+  if (INFRASTRUCTURE.test(image) || INFRASTRUCTURE.test(name)) return false;
+  const line = [...items(get(container, "command")), ...items(get(container, "args"))].map(str).join(" ");
+  return /(?:^|[^a-z])mcp|mcp(?:[^a-z]|$)/i.test(`${o.name} ${line}`) || items(get(container, "env")).some((e) => MCP_VARIABLE.test(str(get(e, "name")) ?? ""));
+}
+
+function server(owner: Named, pod: Pod, container: TNode, world: World): ServerDecl {
+  const { doc } = owner;
+  const name = str(get(container, "name")) ?? owner.name;
+  const s = newServer(name, "kubernetes", locOf(doc, container));
+  s.container = true;
+  readEnvironment(s, owner, container, world);
+  const image = get(container, "image");
+  if (str(image) !== undefined) s.args.push({ value: str(image) as string, loc: locOf(doc, image as TNode) });
+  const command = words(get(container, "command"), doc);
+  const args = words(get(container, "args"), doc);
+  // Without a command, the program is the image's own, and `args` may start with an option.
+  if (command.length === 0 && args[0]?.value.startsWith("-")) command.push({ value: name, loc: args[0].loc });
+  applyCommand(s, [...command, ...args]);
+  s.container = true;
+
+  const at = (node: TNode): Loc => locOf(doc, node);
+  const isTrue = (node: TNode | undefined): node is TNode => node !== undefined && bool(node) === true;
+  const hostNetwork = get(pod.spec, "hostNetwork");
+  if (isTrue(hostNetwork)) s.hostNetwork = at(hostNetwork);
+  for (const key of ["hostPID", "hostIPC"]) {
+    const node = get(pod.spec, key);
+    if (isTrue(node)) s.isolationOff.push({ value: `${key}: true`, loc: at(node) });
+  }
+  const security = get(container, "securityContext");
+  const privileged = get(security, "privileged");
+  if (isTrue(privileged)) s.isolationOff.push({ value: "privileged: true", loc: at(privileged) });
+  for (const cap of words(get(get(security, "capabilities"), "add"), doc)) if (/^(?:ALL|(?:CAP_)?SYS_ADMIN)$/i.test(cap.value)) s.isolationOff.push({ value: `capabilities.add: ${cap.value}`, loc: cap.loc });
+  for (const context of [get(pod.spec, "securityContext"), security]) {
+    const type = get(get(context, "seccompProfile"), "type");
+    if (type && str(type) === "Unconfined") s.isolationOff.push({ value: "seccompProfile: Unconfined", loc: at(type) });
+  }
+  append(s.mounts, hostFolders(doc, pod.spec, container));
+
+  for (const p of items(get(container, "ports"))) {
+    const host = str(get(p, "hostPort"));
+    if (host !== undefined && host !== "0") s.publishes.push({ address: str(get(p, "hostIP")), spec: `hostPort ${host}`, loc: at(p) });
+  }
+  append(s.publishes, world.doors(owner, pod, container));
+  s.dev = doc.file.split("/").slice(0, -1).some((part) => /^(?:tests?|testdata|testing|e2e|fixtures?|evals?|dev|local)$/i.test(part));
+  return s;
+}
+
+function hostFolders(doc: TextDoc, spec: TNode, container: TNode): Mount[] {
+  const readOnly = new Map(items(get(container, "volumeMounts")).map((m) => [str(get(m, "name")), bool(get(m, "readOnly")) === true]));
+  return items(get(spec, "volumes")).flatMap((v) => {
+    const path = get(get(v, "hostPath"), "path");
+    const name = str(get(v, "name"));
+    return path && str(path) !== undefined && readOnly.has(name) ? [{ source: str(path) as string, readOnly: readOnly.get(name) === true, loc: locOf(doc, path) }] : [];
+  });
+}
+
+function readEnvironment(s: ServerDecl, owner: Named, container: TNode, world: World): void {
+  const found = new Map<string, Setting>();
+  for (const from of items(get(container, "envFrom"))) {
+    const prefix = str(get(from, "prefix")) ?? "";
+    const ref = get(from, "configMapRef") ?? get(from, "secretRef");
+    const data = world.all(owner, get(from, "configMapRef") ? "ConfigMap" : "Secret", str(get(ref, "name")) ?? "");
+    if (data) for (const x of data.values()) found.set(prefix + x.name, prefix ? makeSetting(prefix + x.name, x.value, "env", x.loc) : x);
+    else s.unseenSettings = get(from, "configMapRef") ? "a ConfigMap" : "a Secret";
+  }
+  for (const e of items(get(container, "env"))) {
+    const name = str(get(e, "name"));
+    if (name === undefined) continue;
+    const loc = locOf(owner.doc, e);
+    const from = get(e, "valueFrom");
+    const ref = get(from, "configMapKeyRef") ?? get(from, "secretKeyRef");
+    const known = ref ? world.data(owner, get(from, "configMapKeyRef") ? "ConfigMap" : "Secret", str(get(ref, "name")) ?? "")?.get(str(get(ref, "key")) ?? "") : undefined;
+    if (known) found.set(name, makeSetting(name, known.value, "env", known.loc));
+    // It is set, to something that is kept elsewhere.
+    else if (from) found.set(name, makeSetting(name, `\${${name}}`, "env", loc));
+    else found.set(name, makeSetting(name, str(get(e, "value")) ?? "", "env", locOf(owner.doc, get(e, "value") ?? e)));
+  }
+  append(s.settings, [...found.values()]);
+}
+
+const SIGN_IN_NOTE = /(?:^|[./-])(?:auth-url|auth-signin|auth-type|auth-tls-secret|auth-secret|authenticate|oauth2?|oidc|iap|auth-idp-cognito|auth-idp-oidc)(?:$|[./-])/i;
+/** A Traefik middleware may also only redirect or compress. */
+const SIGN_IN_MIDDLEWARE = /auth|oidc|sso|login|forward-?auth|authelia|authentik/i;
+const INTERNAL_NOTE = /(?:^|[./-])(?:internal|scheme|load-balancer-type|load-balancer-internal)$|internal-load-balancer$|lb-internal$/i;
+
+/** Everything around the containers. */
+class World {
+  private readonly byName = new Map<string, Named>();
+  private readonly services = new Map<string, Door[]>();
+  private filled = 0;
+  private readonly routes = new Map<string, { route: Named; signIn: boolean; internal: boolean }[]>();
+  private readonly read = new Map<Named, Map<string, Setting>>();
+
+  constructor(all: Named[]) {
+    for (const o of all) {
+      this.byName.set(`${o.kind}/${o.namespace}/${o.name}`, o);
+      if (o.kind === "Service") {
+        const selector = [...pairs(get(get(o.node, "spec"), "selector"))];
+        if (selector.length > 0) push(this.services, selector[0].join("="), { ...o, selector, ...outside(o) });
+      } else if (/^(?:Ingress|HTTPRoute|IngressRoute|Route|VirtualService)$/.test(o.kind)) {
+        const notes = pairs(get(get(o.node, "metadata"), "annotations"));
+        const route = { route: o, signIn: [...notes].some(([k, v]) => (SIGN_IN_NOTE.test(k) ? !/^(?:none|false|)$/i.test(v) : /middlewares?$/i.test(k) && SIGN_IN_MIDDLEWARE.test(v))) || signsInWith(o.node), internal: isInternal(notes) };
+        for (const name of backends(o.node)) push(this.routes, `${o.namespace}/${name}`, route);
+      }
+    }
+  }
+
+  /** Two manifests without a namespace, or one with and one without, may well meet. */
+  private find(kind: string, namespace: string, name: string): Named | undefined {
+    return this.byName.get(`${kind}/${namespace}/${name}`) ?? (namespace === "" ? undefined : this.byName.get(`${kind}//${name}`));
+  }
+
+  /** Everything in a config map or secret, unless there is too much of it. */
+  all(owner: Named, kind: "ConfigMap" | "Secret", name: string): Map<string, Setting> | undefined {
+    const data = this.data(owner, kind, name);
+    this.filled += data?.size ?? 0;
+    return this.filled > MAX_FILLED ? undefined : data;
+  }
+
+  data(owner: Named, kind: "ConfigMap" | "Secret", name: string): Map<string, Setting> | undefined {
+    const o = this.find(kind, owner.namespace, name);
+    if (!o) return undefined;
+    let known = this.read.get(o);
+    if (!known) {
+      known = new Map();
+      for (const p of props(get(o.node, "data"))) {
+        const value = str(p.value) ?? "";
+        known.set(p.key, makeSetting(p.key, kind === "Secret" ? decode(p.key, value) : value, "env", locAt(o.doc, p.offset, p.value.path)));
+      }
+      for (const p of props(get(o.node, "stringData"))) known.set(p.key, makeSetting(p.key, str(p.value), "env", locAt(o.doc, p.offset, p.value.path)));
+      this.read.set(o, known);
+    }
+    return known;
+  }
+
+  /** The ways in from outside the pod. An address is only set where not everyone can use it. */
+  doors(owner: Named, pod: Pod, container: TNode): Publish[] {
+    const out: Publish[] = [];
+    let near: Publish | undefined;
+    const containers = containersOf(pod.spec).length;
+    for (const label of pod.labels) {
+      for (const o of this.services.get(label.join("=")) ?? []) {
+        if (out.length >= MAX_DOORS) return out;
+        if (o.namespace !== "" && owner.namespace !== "" && o.namespace !== owner.namespace) continue;
+        if (!o.selector.every(([k, v]) => pod.labels.get(k) === v)) continue;
+        const ports = items(get(get(o.node, "spec"), "ports"));
+        if (ports.length > 0 && !ports.some((p) => leadsTo(p, container, containers))) continue;
+        if (o.open) out.push(o.publish);
+        else near ??= o.publish;
+        for (const { route, signIn, internal } of this.routes.get(`${o.namespace}/${o.name}`) ?? []) {
+          if (out.length >= MAX_DOORS) break;
+          // A proxy that signs people in stands in front of the server.
+          if (!signIn) out.push({ address: internal ? "limited" : undefined, spec: `${route.kind} ${route.name}`, loc: locOf(route.doc, get(route.node, "spec") ?? route.node) });
+        }
+      }
+    }
+    return near ? [...out, near] : out;
+  }
+}
+
+interface Door extends Named {
+  selector: [string, string][];
+  open: boolean;
+  publish: Publish;
+}
+
+/** Whether a service opens a way in from outside the cluster. */
+function outside(o: Named): { open: boolean; publish: Publish } {
+  const spec = get(o.node, "spec");
+  const type = str(get(spec, "type")) ?? "ClusterIP";
+  const loc = locOf(o.doc, get(spec, "type", "externalIPs") ?? o.node);
+  const at = `Service ${o.name} (${type})`;
+  if (type !== "LoadBalancer" && type !== "NodePort" && items(get(spec, "externalIPs")).length === 0) return { open: false, publish: { address: "cluster", spec: `${at}, open to the whole cluster`, loc } };
+  const ranges = items(get(spec, "loadBalancerSourceRanges")).map(str);
+  const limited = isInternal(pairs(get(get(o.node, "metadata"), "annotations"))) || (ranges.length > 0 && !ranges.some((x) => /^(?:0\.0\.0\.0|::)\/0$/.test(x ?? "")));
+  return { open: true, publish: { address: limited && type === "LoadBalancer" ? "limited" : undefined, spec: at, loc } };
+}
+
+function push<T>(map: Map<string, T[]>, key: string, value: T): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+function isInternal(notes: Map<string, string>): boolean {
+  // `whitelist-source-range: 10.0.0.0/8`
+  if ([...notes].some(([k, v]) => /(?:whitelist|allowlist)-source-range$|inbound-cidrs$/i.test(k) && v !== "" && !/(?:0\.0\.0\.0|::)\/0/.test(v))) return true;
+  return [...notes].some(([k, v]) => INTERNAL_NOTE.test(k) && /^(?:true|internal|yes|1|0\.0\.0\.0\/0)$/i.test(v));
+}
+
+/** With several containers in a pod, a service that names a port belongs to the one that has it. */
+function leadsTo(port: TNode, container: TNode, containers: number): boolean {
+  if (containers < 2) return true;
+  const target = str(get(port, "targetPort")) ?? str(get(port, "port"));
+  const own = items(get(container, "ports"));
+  return own.length === 0 || own.some((p) => str(get(p, "containerPort")) === target || str(get(p, "name")) === target);
+}
+
+/** The services that an ingress or route sends requests to. */
+function backends(node: TNode): Set<string> {
+  const out = new Set<string>();
+  const visit = (n: TNode, key: string): void => {
+    if (n.kind === "array") for (const x of n.items) visit(x, key);
+    else if (n.kind === "object") {
+      if (/^(?:service|backendRefs|services|to|destination)$/.test(key)) {
+        const name = str(get(n, "name", "host"));
+        if (name !== undefined) out.add(name.replace(/\..*$/, ""));
+      }
+      const old = key === "backend" ? str(get(n, "serviceName")) : undefined;
+      if (old !== undefined) out.add(old);
+      for (const p of n.props) visit(p.value, p.key);
+    }
+  };
+  const spec = get(node, "spec");
+  if (spec) visit(spec, "");
+  return out;
+}
+
+/** `middlewares: [{ name: basic-auth }]` of a Traefik route. */
+function signsInWith(node: TNode): boolean {
+  if (node.kind === "array") return node.items.some(signsInWith);
+  return node.kind === "object" && node.props.some((p) => (p.key === "middlewares" && items(p.value).some((m) => SIGN_IN_MIDDLEWARE.test(str(get(m, "name")) ?? ""))) || signsInWith(p.value));
+}
+
+function decode(key: string, value: string): string {
+  const text = Buffer.from(value, "base64").toString("utf8");
+  // What is no text is a binary key, or something to be filled in. Either way it is set.
+  return /[\u0000-\u0008\ufffd]/.test(text) || (text === "" && value !== "") ? `\${${key}}` : text.trim();
+}

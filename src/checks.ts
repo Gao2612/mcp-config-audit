@@ -85,6 +85,14 @@ export const CHECKS = {
     falsePositive: "Intended for a server that other machines are supposed to use.",
     remediation: "Publish on loopback, for example 127.0.0.1:8000:8000, and put a proxy in front for remote use."
   },
+  "service-open": {
+    rule: "CA-002",
+    title: "Server can be reached from outside the cluster",
+    cwe: "CWE-1327",
+    why: "A load balancer, node port or ingress makes the server available to everyone who can reach the cluster's addresses.",
+    falsePositive: "Intended for a server that others are supposed to use.",
+    remediation: "Use a ClusterIP service, limit loadBalancerSourceRanges, or put a proxy that signs people in in front of it."
+  },
   "bind-all-container": {
     rule: "CA-002",
     title: "Server listens on every interface inside its container",

@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { auditFiles, checks } from "./helpers.js";
+
+type Json = Record<string, unknown>;
+const pod = (container: Json = {}, spec: Json = {}): Json => ({
+  apiVersion: "apps/v1",
+  kind: "Deployment",
+  metadata: { name: "notes" },
+  spec: { template: { metadata: { labels: { app: "notes", tier: "web" } }, spec: { ...spec, containers: [{ name: "server", image: "registry.example/acme/notes-mcp:1.2.0", ...container }] } } }
+});
+const service = (spec: Json = {}, annotations: Json = {}): Json => ({ apiVersion: "v1", kind: "Service", metadata: { name: "notes", annotations }, spec: { selector: { app: "notes" }, ports: [{ port: 80, targetPort: 8000 }], ...spec } });
+const ingress = (annotations: Json = {}): Json => ({
+  apiVersion: "networking.k8s.io/v1",
+  kind: "Ingress",
+  metadata: { name: "front", annotations },
+  spec: { rules: [{ http: { paths: [{ path: "/", backend: { service: { name: "notes", port: { number: 80 } } } }] } }] }
+});
+const token = { env: [{ name: "MCP_AUTH_TOKEN", valueFrom: { secretKeyRef: { name: "notes", key: "token" } } }] };
+// JSON is YAML, and the first two keys on lines of their own are what a manifest looks like.
+const yaml = (...objects: Json[]) => objects.map(({ apiVersion, kind, ...rest }) => `apiVersion: ${String(apiVersion)}\nkind: ${String(kind)}\n${Object.entries(rest).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join("\n")}\n`).join("---\n");
+const at = (...objects: Json[]) => checks(auditFiles({ "deploy/all.yaml": yaml(...objects) }));
+const OPEN = ["no-auth-exposed:high", "service-open:medium"];
+
+test("kubernetes: a server that is open to the outside without a sign-in is reported", () => {
+  assert.deepEqual(at(pod(), service({ type: "LoadBalancer" })), OPEN);
+  assert.deepEqual(at(pod(), service({ type: "NodePort" })), OPEN);
+  assert.deepEqual(at(pod(), service({ externalIPs: ["203.0.113.7"] })), OPEN);
+  assert.deepEqual(at(pod(), service(), ingress()), OPEN);
+  assert.deepEqual(at(pod(), service(), { apiVersion: "gateway.networking.k8s.io/v1", kind: "HTTPRoute", metadata: { name: "r" }, spec: { rules: [{ backendRefs: [{ name: "notes", port: 80 }] }] } }), OPEN);
+  assert.deepEqual(at(pod({ ports: [{ containerPort: 8000, hostPort: 8000 }] })), OPEN);
+  assert.deepEqual(at(pod(), service({ type: "LoadBalancer", loadBalancerSourceRanges: ["0.0.0.0/0"] })), OPEN);
+  // An empty token is none, and neither is one for somewhere else.
+  assert.deepEqual(at(pod({ env: [{ name: "MCP_AUTH_TOKEN", value: "" }] }), service({ type: "LoadBalancer" })), OPEN);
+  assert.deepEqual(at(pod({ env: [{ name: "GITHUB_HTTP_AUTH_TOKEN", valueFrom: { secretKeyRef: { name: "x", key: "y" } } }] }), service({ type: "LoadBalancer" })), OPEN);
+  // The files of one folder belong together, and the finding points at the door.
+  const r = auditFiles({ "k8s/server.yaml": yaml(pod()), "k8s/service.yaml": yaml(service({ type: "LoadBalancer" })) });
+  assert.deepEqual(r.findings.map((f) => [f.check, f.file, f.line, f.server, f.evidence]), [
+    ["no-auth-exposed", "k8s/service.yaml", 4, "server", "Service notes (LoadBalancer)"],
+    ["service-open", "k8s/service.yaml", 4, "server", "Service notes (LoadBalancer)"]
+  ]);
+  assert.equal(r.summary.grade, "C");
+  // Every kind of workload, and lists of them.
+  const inner = (pod() as { spec: { template: Json } }).spec.template;
+  for (const kind of ["StatefulSet", "DaemonSet", "ReplicaSet"]) assert.deepEqual(at({ ...pod(), kind }, service({ type: "NodePort" })), OPEN, kind);
+  assert.deepEqual(at({ apiVersion: "v1", kind: "Pod", metadata: { name: "n", ...(inner.metadata as Json) }, spec: inner.spec }, service({ type: "NodePort" })), OPEN);
+  assert.deepEqual(at({ apiVersion: "v1", kind: "List", items: [pod(), service({ type: "NodePort" })] }), OPEN);
+});
+
+test("kubernetes: servers with a sign-in, or only for the cluster, are not called open", () => {
+  assert.deepEqual(at(pod()), []);
+  assert.deepEqual(at(pod(token), service()), []);
+  assert.deepEqual(at(pod(), service()), ["no-auth-network:low"]);
+  assert.deepEqual(at(pod(token), service({ type: "LoadBalancer" })), ["service-open:medium"]);
+  assert.deepEqual(at(pod(), service({ type: "LoadBalancer", loadBalancerSourceRanges: ["10.0.0.0/8"] })), ["no-auth-network:low"]);
+  assert.deepEqual(at(pod(), service({ type: "LoadBalancer" }, { "networking.gke.io/load-balancer-type": "Internal" })), ["no-auth-network:low"]);
+  assert.deepEqual(at(pod(), service({ type: "LoadBalancer" }, { "service.beta.kubernetes.io/aws-load-balancer-scheme": "internal" })), ["no-auth-network:low"]);
+  // The proxy in front signs people in.
+  assert.deepEqual(at(pod(), service(), ingress({ "nginx.ingress.kubernetes.io/auth-url": "https://login.example/verify" })), ["no-auth-network:low"]);
+  assert.deepEqual(at(pod(), service(), ingress({ "nginx.ingress.kubernetes.io/auth-type": "none" })), OPEN);
+  const traefik = "traefik.ingress.kubernetes.io/router.middlewares";
+  assert.deepEqual(at(pod(), service(), ingress({ [traefik]: "tools-basic-auth@kubernetescrd" })), ["no-auth-network:low"]);
+  assert.deepEqual(at(pod(), service(), ingress({ [traefik]: "tools-redirect-https@kubernetescrd" })), OPEN);
+  const route = (name: string): Json => ({ apiVersion: "traefik.io/v1alpha1", kind: "IngressRoute", metadata: { name: "r" }, spec: { routes: [{ middlewares: [{ name }], services: [{ name: "notes", port: 80 }] }] } });
+  assert.deepEqual(at(pod(), service(), route("sso")), ["no-auth-network:low"]);
+  assert.deepEqual(at(pod(), service(), route("compress")), OPEN);
+  const range = "nginx.ingress.kubernetes.io/whitelist-source-range";
+  assert.deepEqual(at(pod(), service(), ingress({ [range]: "10.0.0.0/8" })), ["no-auth-network:low"]);
+  assert.deepEqual(at(pod(), service(), ingress({ [range]: "0.0.0.0/0" })), OPEN);
+  // Doors of something else.
+  assert.deepEqual(at(pod(), service({ type: "LoadBalancer", selector: { app: "web" } })), []);
+  assert.deepEqual(at(pod(), service({ type: "LoadBalancer", selector: { app: "notes", tier: "db" } })), []);
+  assert.deepEqual(checks(auditFiles({ "a/server.yaml": yaml(pod()), "b/service.yaml": yaml(service({ type: "LoadBalancer" })) })), []);
+  const other = { ...pod({ image: "acme/web:1" }) };
+  assert.equal(auditFiles({ "all.yaml": yaml(other, service({ type: "LoadBalancer" })) }).summary.files, 0);
+  // `mcp` in the organization's name says nothing about the image, and a database next to the server is not one.
+  assert.equal(auditFiles({ "all.yaml": yaml(pod({ image: "ghcr.io/mcp-team/web:1" })) }).summary.files, 0);
+  assert.equal(auditFiles({ "all.yaml": yaml(pod({ image: "postgres:16", name: "db" })) }).summary.files, 0);
+  // A sidecar's port is not the server's.
+  const two = pod({ ports: [{ containerPort: 8000 }] });
+  const spec = (two as { spec: { template: { spec: { containers: Json[] } } } }).spec.template.spec;
+  spec.containers.push({ name: "metrics", image: "acme/metrics:1", ports: [{ containerPort: 9090 }] });
+  assert.deepEqual(at(two, service({ type: "LoadBalancer", ports: [{ port: 80, targetPort: 9090 }] })), []);
+  assert.deepEqual(at(two, service({ type: "LoadBalancer", ports: [{ port: 80, targetPort: 8000 }] })), OPEN);
+});
+
+test("kubernetes: rights over the node and the cluster are reported", () => {
+  assert.deepEqual(at(pod({ securityContext: { privileged: true } })), ["isolation-off:high"]);
+  assert.deepEqual(at(pod({ securityContext: { capabilities: { add: ["SYS_ADMIN"] } } })), ["isolation-off:high"]);
+  assert.deepEqual(at(pod({}, { hostPID: true })), ["isolation-off:high"]);
+  assert.deepEqual(at(pod({ args: ["--host", "0.0.0.0"] }, { hostNetwork: true })), ["bind-all:high", "host-network:medium", "no-auth-exposed:high"]);
+  const mount = (path: string, name = "v") => pod({ volumeMounts: [{ name, mountPath: "/x" }] }, { volumes: [{ name: "v", hostPath: { path } }] });
+  assert.deepEqual(at(mount("/var/run/docker.sock")), ["docker-socket:high"]);
+  assert.deepEqual(at(mount("/")), ["fs-root:high"]);
+  // Only what the server itself mounts.
+  assert.deepEqual(at(mount("/", "other")), []);
+  assert.deepEqual(at(pod({ securityContext: { privileged: false, capabilities: { drop: ["ALL"], add: ["NET_BIND_SERVICE"] } } }, { hostNetwork: false })), []);
+});
+
+test("kubernetes: settings are followed into config maps and secrets", () => {
+  const config = (data: Json): Json => ({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "notes" }, data });
+  const from = { envFrom: [{ configMapRef: { name: "notes" } }] };
+  const lb = service({ type: "LoadBalancer" });
+  assert.deepEqual(at(pod(from), config({ AUTH_ENABLED: "false" })), ["auth-disabled:high"]);
+  assert.deepEqual(at(pod({ env: [{ name: "CORS_ORIGINS", valueFrom: { configMapKeyRef: { name: "notes", key: "cors" } } }] }), config({ cors: "*" })), ["cors-any:medium"]);
+  assert.deepEqual(at(pod(from), config({ LOG_LEVEL: "info" }), lb), OPEN);
+  // Not here, so it may hold the token.
+  assert.deepEqual(at(pod(from), lb), ["no-auth-exposed:low", "service-open:medium"]);
+  // What the container sets itself wins.
+  assert.deepEqual(at(pod({ ...from, env: [{ name: "AUTH_ENABLED", value: "true" }] }), config({ AUTH_ENABLED: "false" })), []);
+
+  // Put together here, so that no scanner takes it for a real one.
+  const key = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+  const secret = (data: Json): Json => ({ apiVersion: "v1", kind: "Secret", metadata: { name: "notes" }, ...data });
+  const uses = pod({ envFrom: [{ secretRef: { name: "notes" } }] });
+  assert.deepEqual(at(uses, secret({ stringData: { GITHUB_TOKEN: key } })), ["secret-literal:high"]);
+  const r = auditFiles({ "all.yaml": yaml(uses, secret({ data: { GITHUB_TOKEN: Buffer.from(key).toString("base64") } })) });
+  assert.deepEqual(checks(r), ["secret-literal:high"]);
+  assert.ok(!JSON.stringify(r).includes(key));
+  assert.deepEqual(at(uses, secret({ stringData: { GITHUB_TOKEN: "${GITHUB_TOKEN}" } })), []);
+  // A binary token, or a value that is no base64 yet, is still set; an empty one is not.
+  for (const v of [Buffer.from([0, 255, 1, 254]).toString("base64"), "<token>"]) assert.deepEqual(at(uses, secret({ data: { MCP_AUTH_TOKEN: v } }), lb), ["service-open:medium"], v);
+  assert.deepEqual(at(uses, secret({ data: { MCP_AUTH_TOKEN: "" } }), lb), OPEN);
+});
+
+test("kubernetes: templates and broken or huge manifests are handled", () => {
+  assert.equal(auditFiles({ "templates/d.yaml": yaml(pod()).replace("notes-mcp:1.2.0", "notes-mcp:{{ .Values.tag }}") }).summary.files, 0);
+  assert.deepEqual(checks(auditFiles({ "d.yaml": `# {{ note }}\n${yaml(pod(), service({ type: "LoadBalancer" }))}` })), OPEN);
+  assert.equal(auditFiles({ "d.yaml": `${yaml(pod())}bad: [` }).summary.grade, "N/A");
+  const many = Array.from({ length: 1500 }, (_, i) => [
+    { ...pod(), metadata: { name: `n${i}` } },
+    { ...service({ type: "LoadBalancer" }), metadata: { name: `s${i}` } }
+  ]).flat();
+  const start = Date.now();
+  auditFiles({ "all.yaml": yaml(...many) });
+  assert.ok(Date.now() - start < 15_000, `${Date.now() - start} ms`);
+});

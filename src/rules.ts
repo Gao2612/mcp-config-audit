@@ -139,7 +139,7 @@ function binding(s: ServerDecl, add: Add): void {
     if (!s.container || s.hostNetwork) add("bind-all", wide, "high", l.setting.loc, evidence);
     else if (reach.scope === "container") add("bind-all-container", "low", "medium", l.setting.loc, evidence);
   }
-  if (!s.hostNetwork) for (const p of openPublishes(s)) add("publish-all", shown ? "low" : "medium", "high", p.loc, p.spec);
+  if (!s.hostNetwork) for (const p of openPublishes(s)) add(s.kind === "kubernetes" ? "service-open" : "publish-all", shown ? "low" : "medium", "high", p.loc, p.spec);
   if (s.hostNetwork) add("host-network", "medium", "high", s.hostNetwork, "host network");
 }
 
@@ -365,7 +365,7 @@ function credential(s: ServerDecl, x: Setting, add: Add, evidence: string, reach
   if (!verdict || (x.local && verdict.kind !== "common")) return;
   if (s.kind === "env-file" && s.example && verdict.kind === "literal" && isForThisMachine(s, x)) return;
   if (verdict.kind === "common") add("secret-common", reachable ? "medium" : "low", "medium", x.loc, evidence);
-  else if (verdict.kind === "literal" && (s.kind === "compose" || s.kind === "dockerfile" || s.kind === "env-file") && (url || /(?:password|passwd|pwd|pass)$/.test(x.key))) {
+  else if (verdict.kind === "literal" && (s.kind === "compose" || s.kind === "dockerfile" || s.kind === "env-file" || s.kind === "kubernetes") && (url || /(?:password|passwd|pwd|pass)$/.test(x.key))) {
     // The same password again, inside a connection string.
     if (url && s.settings.some((o) => o !== x && /(?:password|passwd|pwd|pass)$/.test(o.key) && o.value && x.value?.includes(o.value))) return;
     // Usually the password of a database in the same file.

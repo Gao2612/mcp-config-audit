@@ -557,8 +557,11 @@ export function isComposeFile(base: string): boolean {
   return /^(?:docker-|podman-)?compose[\w.-]*\.ya?ml$/i.test(base);
 }
 
-const INFRASTRUCTURE =
+export const INFRASTRUCTURE =
   /(?:^|[^a-z])(?:postgres(?:ql)?|pgvector|timescaledb|pgadmin|mysql|mariadb|redis|valkey|memcached|mongo(?:db)?|neo4j|elasticsearch|opensearch|kibana|qdrant|chroma(?:db)?|weaviate|milvus|minio|localstack|rabbitmq|kafka|zookeeper|nats|nginx|traefik|caddy|haproxy|envoy|squid|grafana|prometheus|loki|tempo|jaeger|otel|n8n|ollama|open-webui|keycloak|adminer|mailhog|mailpit|locust|gitea|git-?server|selenium|cloudflared|watchtower)(?:[^a-z]|$)/i;
+
+/** A variable that only an MCP server is started with. */
+export const MCP_VARIABLE = /^(?:FAST)?MCP_(?:\w+_)?(?:TRANSPORT|HOST|PORT|BIND\w*|MODE)$/;
 
 function serviceImage(p: TProp): string {
   return str(get(p.value, "image")) ?? "";
@@ -577,7 +580,7 @@ function namesMcp(p: TProp): boolean {
   const env = get(p.value, "environment");
   const names = [...props(env).map((e) => e.key), ...items(env).map((e) => (str(e) ?? "").split("=")[0])];
   const about = [p.key, serviceImage(p), str(get(p.value, "container_name")), str(build), str(get(build, "context")), str(get(build, "dockerfile")), ...words].join(" ");
-  return /(?:^|[^a-z])mcp|mcp(?:[^a-z]|$)/i.test(about) || names.some((n) => /^(?:FAST)?MCP_(?:\w+_)?(?:TRANSPORT|HOST|PORT|BIND\w*|MODE)$/.test(n));
+  return /(?:^|[^a-z])mcp|mcp(?:[^a-z]|$)/i.test(about) || names.some((n) => MCP_VARIABLE.test(n));
 }
 
 /** Another Compose file this one is put together from. */

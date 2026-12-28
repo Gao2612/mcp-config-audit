@@ -142,12 +142,13 @@ export function exposure(s: ServerDecl): Exposure {
   const found = listens(s);
   const any = found.find((l) => l.scope === "any");
   const open = openPublishes(s);
+  const door = (p: ServerDecl["publishes"][number]): string => (s.kind === "kubernetes" ? p.spec : `port ${p.spec}`);
   if (s.container && !s.hostNetwork) {
-    if (open.length > 0) return { scope: "any", source: { loc: open[0].loc, text: `port ${open[0].spec}` } };
+    if (open.length > 0) return { scope: "any", source: { loc: open[0].loc, text: door(open[0]) } };
     // One address picked on purpose, such as a VPN's.
     const picked = s.publishes.find((p) => p.address !== undefined && addressScope(p.address) === "other");
-    if (picked) return { scope: "unknown", source: { loc: picked.loc, text: `port ${picked.spec}` } };
-    if (s.publishes.length > 0) return { scope: "loopback", source: { loc: s.publishes[0].loc, text: `port ${s.publishes[0].spec}` } };
+    if (picked) return { scope: "unknown", source: { loc: picked.loc, text: door(picked) } };
+    if (s.publishes.length > 0) return { scope: "loopback", source: { loc: s.publishes[0].loc, text: door(s.publishes[0]) } };
     return any ? { scope: "container", source: { loc: any.setting.loc, text: describe(any.setting) } } : { scope: "none", source: undefined };
   }
   if (any) return { scope: "any", source: { loc: any.setting.loc, text: describe(any.setting) } };
