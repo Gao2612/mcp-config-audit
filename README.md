@@ -17,7 +17,7 @@ Read an MCP server's manifest and configuration **before** you connect to it or 
 - **Client configuration:** `mcp.json`, `.mcp.json`, `claude_desktop_config.json`, `.vscode/mcp.json`, Codex `config.toml`, Zed, OpenCode, Continue, Goose's `config.yaml`, any JSON or YAML file with an `mcpServers` map, and client-wide settings that skip approval
 - **Server manifests:** the MCP registry's `server.json`, bundle `manifest.json`, and packed `.mcpb` / `.dxt` files
 - **Tool lists:** a saved `tools/list` answer or a server card
-- **Deployment:** Compose files with what they `include` and `extends`, Dockerfiles, `docker run` arguments, `smithery.yaml`, and the scripts of a `package.json` that belongs to an MCP server
+- **Deployment:** Compose files with what they `include` and `extends` and the variables from the `.env` beside them, Dockerfiles, `docker run` arguments, `smithery.yaml`, and the scripts of a `package.json` that belongs to an MCP server
 - **Kubernetes manifests:** the containers that are named after MCP, with the services, ingresses, config maps, secrets and role bindings in the same folder
 - **Helm charts:** the same, for what a chart sets up with the values in its `values.yaml`, including charts in its `charts` folder. Helm is not needed and nothing is run.
 - **Env files:** `.env`, `.env.example` and the like in an MCP project, and the ones that a Compose file, `docker run`, a client or an npm script starts a server with
@@ -28,7 +28,7 @@ Read an MCP server's manifest and configuration **before** you connect to it or 
 | Rule | Question | Examples |
 | :--- | :--- | :--- |
 | `CA-001` Missing authentication | Can anyone who reaches the server call its tools? | Open HTTP port with no token, `REQUIRE_AUTH=false`, `DANGEROUSLY_OMIT_AUTH` |
-| `CA-002` Network binding too wide | Is a local server reachable from other machines? | `--host 0.0.0.0`, `::`, `-p 8000:8000`, `--network host`, a Kubernetes load balancer |
+| `CA-002` Network binding too wide | Is a local server reachable from other machines? | `--host 0.0.0.0`, `::`, `-p 8000:8000`, `--network host`, a Kubernetes load balancer, a Redis without a password next to the server |
 | `CA-003` Permission scope too broad | Does it get more than it needs? | `/` or a whole home folder, the Docker socket, `cluster-admin`, `ALLOWED_COMMANDS=*`, `autoApprove: ["*"]` |
 | `CA-004` Injectable tool description | Does text shown to the model try to steer it? | "Ignore previous instructions", "do not tell the user", invisible characters, look-alike letters, base64 |
 | `CA-005` Unsafe default | Is a protection off, or a credential in the file? | Plain-text keys in variables, headers and URLs, `CORS *`, CSRF or certificate checks off, telemetry on |
@@ -100,6 +100,7 @@ This audits the files in [`samples/`](samples), some that must be flagged and so
 - **Not read yet:** templates with `{{ }}` outside a Helm chart. Kustomize overlays are not applied, and a network policy or a gateway's own sign-in policy is not taken into account.
 - **Only what is named after MCP:** a Kubernetes container counts as a server when its image, name, command or variables say so. Start commands in a guide are read when the program, package or module is named after MCP, or when they start a script in an MCP project.
 - **Left out:** installed and built code, such as `node_modules`, `vendor`, `dist` and `build`. Point the command at one of them to audit it.
+- **Values from `.env` are not shown.** In a Compose file, only addresses, ports, paths and words such as `true` or `host` are filled in. For anything else it counts that it is set, because it could be a password. Variables set where Compose is started are not known.
 - **Env files on their own do not show how a server is started.** Their findings count as medium at most, credentials aside. A credential in a `.env` that Git ignores is where it belongs and is not reported, but only inside the Git repository: a copy without its `.git` folder has been handed on.
 - Known-vulnerable versions, and unpinned packages outside bundles, are left to other tools.
 
