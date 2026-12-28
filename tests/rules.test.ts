@@ -202,7 +202,9 @@ test("only a sign-in to this server counts as one, not a token for another servi
     "DATADOG_MCP_TOKEN", "MCP_GITHUB_TOKEN", "MCP_POSTHOG_PROJECT_TOKEN", "SLACK_MCP_XOXC_TOKEN", "MDB_MCP_API_CLIENT_SECRET",
     // Tokens that were given out by somebody else.
     "GITHUB_OAUTH_TOKEN", "GOOGLE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "PINATA_JWT",
-    "OS_AUTH_URL", "ACME_HTTP_PASSWORD"
+    "OS_AUTH_URL", "ACME_HTTP_PASSWORD",
+    // The way out, and other parts of the program.
+    "HTTP_PROXY_PASSWORD", "UPSTREAM_MCP_TOKEN", "LOG_HTTP_AUTH_TOKEN"
   ]) assert.deepEqual(seen({ [name]: "${VALUE}" }), open, name);
 
   for (const name of [
@@ -215,9 +217,33 @@ test("only a sign-in to this server counts as one, not a token for another servi
   const script = { command: "node", args: ["dist/index.js"] };
   assert.deepEqual(seen({ NOTESD_HTTP_HOST: "0.0.0.0", NOTESD_HTTP_AUTH_TOKEN: "${VALUE}" }, script)[0], "bind-all:medium");
   assert.deepEqual(seen({ NOTESD_HTTP_HOST: "https://notes.example", NOTESD_HTTP_AUTH_TOKEN: "${VALUE}" }, script), open);
+  // Another service's name does not become the server's own through its address, its transport or a folder.
+  for (const [name, server] of [
+    [{ DATADOG_HTTP_HOST: "0.0.0.0", DATADOG_HTTP_AUTH_TOKEN: "${VALUE}" }, script],
+    [{ OTEL_TRANSPORT: "http", OTEL_HTTP_AUTH_TOKEN: "${VALUE}" }, script],
+    [{ GITHUB_HTTP_AUTH_TOKEN: "${VALUE}" }, { command: "npx", args: ["-y", "acme-mcp", "/srv/github"] }]
+  ] as const) assert.ok(seen(name, server).includes("no-auth-exposed:high"), JSON.stringify(name));
+  assert.deepEqual(seen({ GITHUB_HTTP_AUTH_TOKEN: "${VALUE}" }, { command: "npx", args: ["-y", "github-mcp"] }), closed);
   // Signing in with Keycloak is not the same as working on it.
   assert.deepEqual(seen({ KEYCLOAK_URL: "https://id.example" }, { command: "npx", args: ["-y", "keycloak-mcp"] }), open);
   // What is lent to callers is named.
   const lent = auditFiles({ "mcp.json": { mcpServers: { tools: { command: "acme-mcp", args: ["--transport", "http", "--host", "0.0.0.0"], env: { DATADOG_HTTP_AUTH_TOKEN: "${VALUE}" } } } } });
   assert.match(lent.findings.find((f) => f.check === "no-auth-exposed")!.evidence, /DATADOG_HTTP_AUTH_TOKEN/);
+});
+
+test("a readable CSRF cookie and callers without a certificate are ordinary", () => {
+  const read = (env: object) => checks(auditFiles(mcp({ command: "notes", env })));
+  assert.deepEqual(read({ CSRF_COOKIE_HTTPONLY: "false" }), []);
+  assert.deepEqual(read({ MCP_SSL_KEYFILE: "key.pem", MCP_SSL_CERT_REQS: "0" }), []);
+  for (const name of ["CSRF_ENABLED", "CSRF_HEADER_CHECK", "CSRF_COOKIE_SECURE"]) assert.deepEqual(read({ [name]: "false" }), ["csrf-off:medium"], name);
+  assert.deepEqual(read({ MCP_SSL_CERT_REQS: "0" }), ["tls-verify-off:medium"]);
+  assert.deepEqual(read({ REDIS_SSL_KEYFILE: "key.pem", REDIS_SSL_CERT_REQS: "none" }), ["tls-verify-off:medium"]);
+});
+
+test("telemetry that goes to a collector next door is not a finding", () => {
+  const read = (env: object) => checks(auditFiles(mcp({ command: "notes", env })));
+  assert.deepEqual(read({ ENABLE_TELEMETRY: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4317" }), []);
+  assert.deepEqual(read({ ENABLE_TELEMETRY: "true" }), ["telemetry-on:low"]);
+  assert.deepEqual(read({ ENABLE_TELEMETRY: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "https://collect.acme.dev" }), ["telemetry-on:low"]);
+  assert.deepEqual(read({ ENABLE_ANALYTICS: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4317" }), ["telemetry-on:low"]);
 });

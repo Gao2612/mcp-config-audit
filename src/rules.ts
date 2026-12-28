@@ -1,9 +1,10 @@
 import type { CheckId } from "./checks.js";
-import { bridged, changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
+import { blankSignIn, bridged, changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
 import { unwrapShell } from "./container.js";
+import { unpinnedPackage } from "./packages.js";
 import { isPublicPassword, isPublicUrl } from "./demo.js";
 import { inspectText } from "./modelText.js";
-import { classifySecret, isSecretName, knownToken, mask, redact, showSetting, urlSecret } from "./secrets.js";
+import { classifySecret, isSecretName, knownToken, looksRandom, mask, redact, showSetting, urlSecret } from "./secrets.js";
 import { asBool, makeSetting, positionals, toggle } from "./settings.js";
 import type { Confidence, Loc, Mount, ServerDecl, Setting, Severity } from "./types.js";
 
@@ -30,6 +31,11 @@ export function evaluate(s: ServerDecl): Hit[] {
     // A script or entry for development runs on the author's machine, not on a user's.
     if (s.dev && !check.startsWith("text-") && !check.startsWith("secret-")) sev = atMost(sev, "low");
     else if (s.kind === "package-script" && !check.startsWith("secret-")) sev = atMost(sev, "medium");
+    if (s.kind === "env-file") {
+      // How it is started is not known here: `HOST=0.0.0.0` may be meant for inside a container.
+      if (check === "no-auth-network") return;
+      if (!check.startsWith("secret-")) sev = atMost(sev, "medium");
+    }
     if (s.example) {
       // `user:password` in an example stands for a real one, a guide need not say how a remote server signs people in,
       // and a server on this machine only is what a guide should show.
@@ -50,6 +56,8 @@ export function evaluate(s: ServerDecl): Hit[] {
   defaults(s, add);
   purpose(s, add);
   startCommand(s, add);
+  // One open address without a token is one thing to fix, also where a file only sets variables.
+  if (s.kind === "env-file" && hits.some((h) => h.check === "no-auth-exposed" && h.severity !== "low")) return hits.filter((h) => h.check !== "bind-all");
   return hits;
 }
 
@@ -76,12 +84,16 @@ function authentication(s: ServerDecl, add: Add): void {
 
   if (reach.scope === "any") {
     const lends = outboundCredentials(s);
+    // `# AUTH_REQUIRED=true` is how a file shows what holds without it.
+    const byDefault = s.shown.find((x) => authSwitch(x, own) === "on" && x.value !== "");
+    const unseen = s.unseenSettings ? `${s.unseenSettings} may hold the token` : byDefault ? `${byDefault.name} is commented out, and may be on by default` : undefined;
+    const blank = blankSignIn(s);
     const evidence =
       redact(reach.source.text) +
       (strong ? "; it can run commands" : "") +
       (lends.length > 0 ? `; it also lends callers ${lends.slice(0, 3).join(", ")}` : "") +
-      (s.unseenSettings ? `; ${s.unseenSettings} may hold the token, so check there` : "");
-    add("no-auth-exposed", s.unseenSettings ? "low" : "high", s.unseenSettings ? "low" : "medium", reach.source.loc, evidence);
+      (unseen ? `; ${unseen}, so check there` : blank ? `; ${blank.name} is ${s.shown.includes(blank) ? "commented out" : "empty"}` : "");
+    add("no-auth-exposed", unseen ? "low" : "high", unseen ? "low" : "medium", reach.source.loc, evidence);
   } else if (s.kind !== "package-script" && s.kind !== "dockerfile" && reach.scope !== "container") {
     add("no-auth-network", "low", "low", reach.source.loc, redact(reach.source.text));
   }
@@ -284,6 +296,7 @@ function defaults(s: ServerDecl, add: Add): void {
   const reach = exposure(s);
   const anyOrigin: Setting[] = [];
   const headers = headerArguments(s);
+  const ownCollector = s.settings.some((x) => /^otel_exporter_otlp_(?:\w+_)?endpoint$/.test(x.key) && isPrivateUrl(x.value ?? "https://collector.example"));
   for (const x of [...s.settings, ...s.headers, ...headers]) {
     const evidence = showSetting(x.name, x.value);
     credential(s, x, add, evidence, reach.scope === "any");
@@ -291,11 +304,13 @@ function defaults(s: ServerDecl, add: Add): void {
 
     if (/(?:^|_)(?:cors(?:_\w+)?|allow(?:ed)?_origins?|access_control_allow_origin|origins?|cors_origins?)$/.test(x.key) && !/method|header|credential/.test(x.key) && x.value !== undefined && /^\s*(?:\*|\[\s*["']?\*["']?\s*\]|https?:\/\/\*|.*(?:,|^)\s*\*\s*(?:,|$).*|null|\^?\.\*\$?)\s*$/.test(x.value)) anyOrigin.push(x);
     else if (/(?:^|_)(?:cors_allow_(?:all|any)(?:_origins?)?|allow_(?:all|any)_origins?|cors_(?:all|any)(?:_origins?)?)$/.test(x.key) && asBool(x) === true) anyOrigin.push(x);
-    if (toggle(x, /(?:^|_)csrf(?=_|$)/, /./) === "off") add("csrf-off", "medium", "high", x.loc, evidence);
+    if (!/cookie_(?:http_?only|same_?site)$/.test(x.key) && toggle(x, /(?:^|_)csrf(?=_|$)/, /./) === "off") add("csrf-off", "medium", "high", x.loc, evidence);
     if ((x.value?.trim() === "*" && /(?:^|_)(?:allowed_hosts?|trusted_hosts?)$/.test(x.key)) || toggle(x, /(?:^|_)(?:dns_rebinding|host_check|host_validation|host_header|origin_check|origin_validation)(?=_|$)/, /./) === "off") add("host-check-off", "medium", "medium", x.loc, evidence);
     if ((TLS_KEY.test(x.key) && asBool(x) === false) || (TLS_SKIP_KEY.test(x.key) && asBool(x) === true)) add("tls-verify-off", /^node_tls/.test(x.key) ? "high" : "medium", "high", x.loc, evidence);
     // Telemetry usually goes to a collector next door, without TLS on purpose.
-    else if (!/^otel_/.test(x.key) && /(?:^|_)(?:insecure|allow_insecure|ssl_cert_reqs)$/.test(x.key) && (/cert_reqs$/.test(x.key) ? /^(?:none|cert_none|0)$/i.test(x.value ?? "") : asBool(x) === true)) add("tls-verify-off", "medium", "low", x.loc, evidence);
+    else if (!/^otel_/.test(x.key) && /(?:^|_)(?:insecure|allow_insecure|ssl_cert_reqs)$/.test(x.key) && (/cert_reqs$/.test(x.key) ? /^(?:none|cert_none|0)$/i.test(x.value ?? "") && !ownCertificate(s, x) : asBool(x) === true)) add("tls-verify-off", "medium", "low", x.loc, evidence);
+    // Sent to a collector that is set right here, it does not leave for the author.
+    if (ownCollector && /telemetry/.test(x.key)) continue;
     if (/^(?:0|false)$/i.test(x.value ?? "") && x.key === "do_not_track") add("telemetry-on", "low", "medium", x.loc, evidence);
     else if (/^(?:\w+_)?(?:enable_)?(?:telemetry|analytics|tracking|usage_(?:stats|statistics|reporting)|crash_report(?:s|ing))(?:_enabled|_on)?$|(?:^|_)(?:disable|no)_(?:telemetry|analytics|tracking)$/.test(x.key) && toggle(x, /(?:^|_)(?:telemetry|analytics|tracking|usage_(?:stats|statistics|reporting)|crash_report(?:s|ing))(?=_|$)/, /./) === "on") add("telemetry-on", "low", "medium", x.loc, evidence);
   }
@@ -320,6 +335,13 @@ function defaults(s: ServerDecl, add: Add): void {
   for (const u of s.unmarkedSecrets) add("secret-unmarked", "low", "medium", u.loc, u.name);
 }
 
+/** `MCP_SSL_CERT_REQS=0` next to `MCP_SSL_KEYFILE`: it asks callers for no certificate, which is what most servers do. For Redis it is about Redis. */
+function ownCertificate(s: ServerDecl, x: Setting): boolean {
+  if (!/^(?:(?:mcp|server|http|uvicorn|gunicorn|web|app|api)_)*ssl_/.test(x.key)) return false;
+  const key = x.key.replace(/cert_reqs$/, "keyfile");
+  return [...s.settings, ...s.shown].some((o) => o.key === key);
+}
+
 /** Bridges such as mcp-remote take `--header "Name: value"`. */
 function headerArguments(s: ServerDecl): Setting[] {
   return s.settings.flatMap((x) => {
@@ -328,13 +350,22 @@ function headerArguments(s: ServerDecl): Setting[] {
   });
 }
 
+/** In a file to copy: the password of a database on localhost, or one that reads like a word. */
+function isForThisMachine(s: ServerDecl, x: Setting): boolean {
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(x.value ?? "")) return isLocalUrl(x.value as string);
+  if (/(?:password|passwd|pwd|pass)$/.test(x.key) && !looksRandom(x.value ?? "")) return true;
+  const service = x.key.split("_")[0];
+  return !/^(?:mcp|server|app|api|auth|http)$/.test(service) && s.settings.some((o) => o !== x && o.key === `${service}_url` && isLocalUrl(o.value ?? ""));
+}
+
 function credential(s: ServerDecl, x: Setting, add: Add, evidence: string, reachable: boolean): void {
   if (x.value === undefined || isPublicPassword(s.settings, x) || isPublicUrl(x.value)) return;
   const url = /^[a-z][a-z\d+.-]*:\/\//i.test(x.value) ? urlSecret(x.value) : undefined;
   const verdict = classifySecret(x.name, x.value) ?? url?.verdict;
-  if (!verdict) return;
+  if (!verdict || (x.local && verdict.kind !== "common")) return;
+  if (s.kind === "env-file" && s.example && verdict.kind === "literal" && isForThisMachine(s, x)) return;
   if (verdict.kind === "common") add("secret-common", reachable ? "medium" : "low", "medium", x.loc, evidence);
-  else if (verdict.kind === "literal" && (s.kind === "compose" || s.kind === "dockerfile") && (url || /(?:password|passwd|pwd|pass)$/.test(x.key))) {
+  else if (verdict.kind === "literal" && (s.kind === "compose" || s.kind === "dockerfile" || s.kind === "env-file") && (url || /(?:password|passwd|pwd|pass)$/.test(x.key))) {
     // The same password again, inside a connection string.
     if (url && s.settings.some((o) => o !== x && /(?:password|passwd|pwd|pass)$/.test(o.key) && o.value && x.value?.includes(o.value))) return;
     // Usually the password of a database in the same file.
@@ -447,6 +478,8 @@ const OVERLAP = 800;
 
 /** What the start command, or a default the model never sees, does besides starting a server. */
 function startCommand(s: ServerDecl, add: Add): void {
+  const fetched = s.kind === "bundle-manifest" ? unpinnedPackage(s.launch) : undefined;
+  if (fetched) add("launch-unpinned", "medium", "high", fetched.loc, redact(fetched.value.slice(0, 200)));
   const words = s.launch.map((a) => a.value);
   const encoded = /(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i.test(words[0] ?? "") && words.some((w) => /^[-/]e(?:nc?|nco\w*|c)?$/i.test(w));
   // What is hidden in `-EncodedCommand` is read as well.

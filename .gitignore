@@ -7,3 +7,4 @@ dist-test/
 Thumbs.db
 .env
 .env.*
+!samples/**/.env.example

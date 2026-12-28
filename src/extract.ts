@@ -5,6 +5,8 @@ import { append } from "./append.js";
 import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, type TProp } from "./tree.js";
 import type { Arg, Loc, ModelText, ServerDecl, ServerKind, Setting, ToolDecl, ToolParam } from "./types.js";
 
+export const CLIENT_SIGN_IN = "the client's own sign-in setting";
+
 export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl {
   return {
     name,
@@ -29,6 +31,8 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     hostNetwork: undefined,
     container: false,
     unseenSettings: undefined,
+    shown: [],
+    envFiles: [],
     dev: false,
     example: undefined,
     disabled: false,
@@ -47,7 +51,7 @@ export function extractServers(doc: TextDoc, root: TNode, fileName: string): Ser
   const wrapped = [get(root, "server"), ...items(get(root, "servers")).map((s) => get(s, "server") ?? s)];
   for (const manifest of [root, ...wrapped]) if (manifest && isRegistryManifest(manifest)) append(out, fromRegistryManifest(doc, manifest));
 
-  if (isBundleManifest(root)) out.push(fromBundleManifest(doc, root));
+  if (isBundleManifest(root)) append(out, fromBundleManifest(doc, root));
   append(out, fromClientConfig(doc, root, base), fromClientSettings(doc, root), fromGoose(doc, root));
   if (/^smithery\.ya?ml$/.test(base)) out.push(fromSmithery(doc, root));
 
@@ -174,6 +178,15 @@ function toSettings(doc: TextDoc, node: TNode | undefined, origin: Setting["orig
   });
 }
 
+/** `.env`, `[a.env, b.env]` and `[{ path: a.env, required: false }]`. */
+function envFiles(doc: TextDoc, node: TNode | undefined): Arg[] {
+  return (node?.kind === "array" ? node.items : node ? [node] : []).flatMap((n) => {
+    const at = n.kind === "object" ? get(n, "path") : n;
+    const value = str(at);
+    return at && value !== undefined ? [{ value, loc: locOf(doc, at) }] : [];
+  });
+}
+
 function fromEntry(doc: TextDoc, name: string, loc: Loc, node: TNode): ServerDecl {
   const s = newServer(name, "client-config", loc);
   s.description = str(get(node, "description")) ?? "";
@@ -199,8 +212,9 @@ function fromEntry(doc: TextDoc, name: string, loc: Loc, node: TNode): ServerDec
     if (url && value !== undefined) s.endpoints.push({ value, loc: locOf(doc, url) });
   }
   append(s.headers, toSettings(doc, get(node, "headers") ?? get(node, "http_headers") ?? get(get(node, "requestInit"), "headers"), "header"));
-  if (get(node, "envFile", "env_file", "env_vars")) s.unseenSettings = "an env file";
-  if (get(node, "oauth", "auth", "bearer_token_env_var", "headersHelper", "authProviderType")) s.unseenSettings = "the client's own sign-in setting";
+  append(s.envFiles, envFiles(doc, get(node, "envFile", "env_file")));
+  if (get(node, "env_vars")) s.unseenSettings = "the client's own environment";
+  if (get(node, "oauth", "auth", "bearer_token_env_var", "headersHelper", "authProviderType")) s.unseenSettings = CLIENT_SIGN_IN;
   for (const key of ["autoApprove", "alwaysAllow", "autoAllow", "auto_approve", "always_allow", "allowedWithoutConfirmation"]) {
     const list = get(node, key);
     if (list?.kind === "array") append(s.autoApprove, toArgs(doc, list));
@@ -262,7 +276,7 @@ export function applyCommand(s: ServerDecl, words: Arg[]): void {
       append(s.publishes, run.publishes);
       append(s.isolationOff, run.isolationOff);
       s.hostNetwork ??= run.hostNetwork;
-      if (run.envFile) s.unseenSettings = "an env file";
+      append(s.envFiles, run.envFiles);
       append(s.args, (run.image ? [{ value: run.image, loc: rest[0].loc }] : []), run.rest);
       return;
     }
@@ -277,8 +291,9 @@ export function applyCommand(s: ServerDecl, words: Arg[]): void {
   append(s.settings, settingsFromArgs(rest.slice(1)));
 }
 
-/** `UVICORN_ARGS="--host 0.0.0.0"` is a command line inside a variable. */
+/** `UVICORN_ARGS="--host 0.0.0.0"` is a command line inside a variable, and `node --env-file=.env` reads more of them. */
 export function expandNested(s: ServerDecl): void {
+  for (const x of s.settings) if (x.origin === "arg" && x.value && /^env_file(?:_if_exists)?$/.test(x.key)) s.envFiles.push({ value: x.value, loc: x.loc });
   for (const x of [...s.settings]) {
     if (x.origin === "header" || !x.value || !/(?:^|_)(?:args|arguments|opts|options|flags|cmd|command)$/.test(x.key) || !/^\s*--?[A-Za-z]/.test(x.value)) continue;
     append(s.settings, settingsFromArgs(splitCommand(x.value).map((value) => ({ value, loc: x.loc }))));
@@ -387,7 +402,8 @@ function isBundleManifest(root: TNode): boolean {
   return get(root, "manifest_version", "dxt_version") !== undefined && get(server, "mcp_config", "entry_point", "type") !== undefined;
 }
 
-function fromBundleManifest(doc: TextDoc, root: TNode): ServerDecl {
+/** One entry, and one more for every platform that is started in its own way. */
+function fromBundleManifest(doc: TextDoc, root: TNode): ServerDecl[] {
   const name = str(get(root, "name")) ?? "bundle";
   const s = newServer(name, "bundle-manifest", locOf(doc, get(root, "server") ?? root));
   s.description = str(get(root, "description")) ?? "";
@@ -408,7 +424,14 @@ function fromBundleManifest(doc: TextDoc, root: TNode): ServerDecl {
   }
   readTools(doc, s, get(root, "tools"));
   readPrompts(doc, s, get(root, "prompts"));
-  return s;
+  const overrides = props(get(config, "platform_overrides")).slice(0, 20).map((p) => {
+    const other = newServer(name, "bundle-manifest", locAt(doc, p.offset, p.value.path));
+    const env = [...toSettings(doc, get(config, "env"), "env"), ...toSettings(doc, get(p.value, "env"), "env")];
+    append(other.settings, [...new Map(env.map((x) => [x.name, x])).values()]);
+    applyCommand(other, [...toArgs(doc, get(p.value, "command") ?? get(config, "command")), ...toArgs(doc, get(p.value, "args") ?? get(config, "args"))]);
+    return other;
+  });
+  return [s, ...overrides];
 }
 
 // ------------------------------------------------------------------- tools list
@@ -643,8 +666,8 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean,
     if (pid && str(pid) === "host") s.isolationOff.push({ value: "pid: host", loc: locOf(doc, pid) });
     const network = last("network_mode");
     if (network && str(network) === "host") s.hostNetwork = locOf(doc, network);
-    if (last("env_file")) s.unseenSettings = "an env file";
-    else if (wanted) s.unseenSettings = "the service that extends it";
+    append(s.envFiles, every("env_file").flatMap((x) => envFiles(doc, x)));
+    if (wanted) s.unseenSettings = "the service that extends it";
     s.dev = /(?:^|[-_.])(?:dev|test|local|inspector|debug)(?:$|[-_.])/i.test(p.key) || /(?:dev|test|override|local)/i.test(doc.file.replace(/^.*\//, "").replace(/^docker-compose/, ""));
     out.push(s);
   }

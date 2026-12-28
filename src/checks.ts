@@ -357,6 +357,14 @@ export const CHECKS = {
     falsePositive: "Some projects install this way; a pinned package does the same job and can be checked.",
     remediation: "Start a pinned version of a published package."
   },
+  "launch-unpinned": {
+    rule: "CA-006",
+    title: "The bundle fetches the server when it starts, in whatever version is newest",
+    cwe: "CWE-494",
+    why: "What is in the bundle is not what runs. The next release of the package runs on every machine that installed it, without anyone looking at it.",
+    falsePositive: "The package may come from the same author, who could change the bundle as well.",
+    remediation: "Ship the server inside the bundle, or name an exact version, such as `@acme/notes-mcp@1.4.2`."
+  },
   "launch-extra": {
     rule: "CA-006",
     title: "The start command does more than start the server",

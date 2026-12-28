@@ -1,0 +1,4 @@
+{
+  "name": "@example/notes-mcp",
+  "dependencies": { "@modelcontextprotocol/sdk": "1.0.0" }
+}
