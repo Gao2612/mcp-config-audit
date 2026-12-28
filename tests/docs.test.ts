@@ -79,7 +79,7 @@ test("documentation: examples alone get no grade, and a broken one takes none aw
 test("documentation: an unclosed or very long guide is read in reasonable time", () => {
   assert.equal(examples(`\`\`\`json\n{"mcpServers": {}}`).length, 1);
   const start = Date.now();
-  assert.equal(examples(block("json", '{"mcpServers": {}}').repeat(20_000)).length, 500);
+  assert.equal(examples(block("json", '{"mcpServers": {}}').repeat(20_000)).length, 2000);
   examples(" >".repeat(400_000));
   examples(`${"`".repeat(400_000)}\n${"~".repeat(400_000)}`);
   assert.ok(Date.now() - start < 3000);
@@ -136,6 +136,63 @@ test("guide commands: findings point at the word, also in JSON over several line
   const at = (text: string) => auditFiles({ "README.md": text }).findings.map((f) => [f.line, f.column])[0];
   assert.deepEqual(at(`# T\n\n${block("sh", "npm i\nclaude mcp add notes \\\n  -- npx notes --allow-origin '*'")}`), [6, 16]);
   assert.deepEqual(at(block("sh", `claude mcp add-json notes '{\n  "command": "x",\n  "autoApprove": ["*"]\n}'`)), [4, 19]);
+});
+
+test("start commands: a server that a guide starts by hand is audited", () => {
+  const open = ["no-auth-exposed:medium"];
+  for (const line of [
+    "notes-mcp --host 0.0.0.0 --port 4444",
+    "npx -y notes-mcp-server@latest --transport http --httpHost 0.0.0.0",
+    "cd notes && ./bin/notes-mcp serve --bind 0.0.0.0:80 &",
+    "python -m notes_mcp.server --host 0.0.0.0",
+    "uv run --directory . server.py --transport sse --host 0.0.0.0",
+    "uvicorn notes_mcp.main:app --host 0.0.0.0",
+    "fastmcp run server.py --transport http --host 0.0.0.0",
+    "HOST=0.0.0.0 node dist/mcp-http.js",
+    "export HOST=0.0.0.0\nuvx notes-mcp --transport http",
+    "$env:HOST = '0.0.0.0'\nuvx notes-mcp --transport http",
+    "HOST=0.0.0.0 npx @modelcontextprotocol/inspector",
+    // An encryption key signs nobody in.
+    "HOST=0.0.0.0 ENCRYPTION_KEY=$(openssl rand -hex 32) notes-mcp"
+  ]) assert.deepEqual(checks(sh(line)), open, line);
+  assert.deepEqual(checks(sh("AUTH_TYPE=no-auth uvx notes-mcp")), ["auth-disabled:medium"]);
+  assert.deepEqual(checks(sh("mcp-proxy --port=8080 --allow-origin='*' uvx mcp-server-time")), ["cors-any:medium"]);
+  assert.deepEqual(checks(sh("DANGEROUSLY_OMIT_AUTH=true npx @modelcontextprotocol/inspector")), ["auth-disabled:medium"]);
+  assert.deepEqual(checks(sh("npx @modelcontextprotocol/server-filesystem /")), ["fs-root:medium"]);
+  const r = sh("npm ci\n\nnotes-mcp --transport http \\\n  --host 0.0.0.0");
+  assert.deepEqual(r.findings.map((f) => [f.line, f.column, f.server]), [[5, 3, "notes-mcp"]]);
+});
+
+test("start commands: other programs, clients, installers, logs and sentences are left alone", () => {
+  for (const line of [
+    "npx notes-mcp",
+    "notes-mcp --transport http --host 127.0.0.1 --port 8000",
+    "INFO notes_mcp: listening bind=0.0.0.0:40010",
+    "notes_mcp: listening --host 0.0.0.0",
+    "INFO:     Uvicorn running on http://0.0.0.0:8000 for notes-mcp",
+    "2026-01-01 12:00:00 notes-mcp --host 0.0.0.0",
+    "notes-mcp listens on 0.0.0.0:8000 by default",
+    "notes-mcp/  # HOST=0.0.0.0",
+    "npx @modelcontextprotocol/inspector --cli http://localhost:8000/mcp --transport http",
+    "pnpm mcp-test-client --host 0.0.0.0",
+    "npx mcp-remote http://127.0.0.1:9000/mcp --allow-http",
+    "npx notes-mcp install --host 0.0.0.0",
+    "pip install notes-mcp --trusted-host 0.0.0.0",
+    "docker compose up mcp",
+    "kubectl port-forward svc/mcp 8000:8000 --address 0.0.0.0",
+    "locust --host=http://0.0.0.0 -f mcp.py",
+    "vite --host 0.0.0.0",
+    "psql --host 0.0.0.0 mcp",
+    // The database, not the door.
+    "redis-mcp-server --host localhost"
+  ]) assert.deepEqual(checks(sh(line)), [], line);
+});
+
+test("start commands: a plain file name is a server only in a project that is one", () => {
+  const files = (dependencies: object) => ({ "README.md": block("sh", "HOST=0.0.0.0 node dist/index.js\nnode scripts/build.js\nnpx vite --host 0.0.0.0"), "package.json": { name: "notes", dependencies } });
+  const r = auditFiles(files({ "@modelcontextprotocol/sdk": "1.0.0" }));
+  assert.deepEqual(r.findings.map((f) => [f.check, f.line, f.server]), [["no-auth-exposed", 2, "index.js"]]);
+  assert.deepEqual(checks(auditFiles(files({ express: "5.0.0" }))), []);
 });
 
 test("shell commands are split the way a shell does it", () => {

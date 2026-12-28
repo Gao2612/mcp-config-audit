@@ -243,6 +243,14 @@
     ]
   },
   {
+    "path": "should-flag/readme-start",
+    "about": "A README starts the server by hand, open to the network and without sign-in",
+    "expect": [
+      "no-auth-exposed:medium",
+      "auth-disabled:medium"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -315,6 +323,11 @@
   {
     "path": "should-pass/readme-commands",
     "about": "Ordinary commands in a README",
+    "expect": []
+  },
+  {
+    "path": "should-pass/readme-start",
+    "about": "Start commands in a README for this machine, next to logs, clients and other programs",
     "expect": []
   }
 ]

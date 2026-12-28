@@ -18,7 +18,7 @@ export interface Example {
 const CLIENT_CONFIG = /mcpServers|mcp_servers|context_servers|"servers"\s*:|"mcp"\s*:|^extensions:\s*$/m;
 const WARNS =
   /\b(?:insecure|unsafe|vulnerable|malicious|not recommended|do(?:es)? not (?:use|do|copy)|don['’]t (?:use|do|copy)|never (?:use|do)|avoid (?:this|using)|bad example|anti-?pattern|incorrect|wrong)\b|❌|🚫|不安全|不推荐|不要(?:这样|使用)|错误(?:示例|写法|做法)|反例|恶意/i;
-const MAX_EXAMPLES = 500;
+const MAX_EXAMPLES = 2000;
 
 const SHELL = /^(?:|text|txt|plain|plaintext|sh|bash|zsh|fish|shell|console|terminal|shell-?session|sh-session|cmd|bat|batch|powershell|pwsh|ps1?)$/;
 
@@ -57,9 +57,10 @@ function sharedIndent(line: string, width: number): number {
 }
 
 function readBlock(lang: string, text: string, origin: Origin): Omit<Example, "warned"> | undefined {
-  if (SHELL.test(lang) && SERVER_COMMAND.test(text)) return { format: "shell", text, origin };
-  if (!CLIENT_CONFIG.test(text)) return undefined;
   const start = text.replace(/^(?:\s*(?:\/\/|#)[^\n]*\n)+/, "").trimStart();
+  const shell = SHELL.test(lang) && SERVER_COMMAND.test(text) ? ({ format: "shell", text, origin } as const) : undefined;
+  // `claude mcp add-json` has a configuration inside a command.
+  if (!CLIENT_CONFIG.test(text) || (shell && !/^["{[]/.test(start))) return shell;
   if (start.startsWith("{")) return { format: "json", text, origin };
   // `"mcpServers": { … }` without the braces around it.
   if (/^"[\w.]+"\s*:/.test(start)) return { format: "json", text: `{\n${text}\n}`, origin: { line: origin.line - 1, column: origin.column } };
