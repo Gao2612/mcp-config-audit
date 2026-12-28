@@ -1,9 +1,10 @@
 import { isUnconfined, readContainerRun, readDockerfile, readPort, readVolume, splitCommand, unwrapShell } from "./container.js";
+import { openDoors } from "./facts.js";
 import { isSecretName } from "./secrets.js";
-import { makeSetting, normalizeKey, settingsFromArgs } from "./settings.js";
+import { applyShellDefaults, makeSetting, normalizeKey, settingsFromArgs } from "./settings.js";
 import { append } from "./append.js";
 import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, type TProp } from "./tree.js";
-import type { Arg, Loc, ModelText, ServerDecl, ServerKind, Setting, ToolDecl, ToolParam } from "./types.js";
+import type { Arg, Loc, ModelText, Publish, ServerDecl, ServerKind, Setting, ToolDecl, ToolParam } from "./types.js";
 
 export const CLIENT_SIGN_IN = "the client's own sign-in setting";
 
@@ -27,6 +28,7 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     publishes: [],
     mounts: [],
     isolationOff: [],
+    openStores: [],
     clusterAdmin: undefined,
     elevated: undefined,
     hostNetwork: undefined,
@@ -605,19 +607,20 @@ export function composeRefs(root: TNode, servers: ServerDecl[]): ComposeRef[] {
   });
   const names = new Set(servers.map((s) => s.name));
   const services = props(get(root, "services"));
-  const bases = services.filter((p) => names.has(p.key)).flatMap((p) => layers(services, p)).map((x) => extended({ key: "", offset: 0, value: x }));
+  const byName = new Map(services.map((p) => [p.key, p]));
+  const bases = services.filter((p) => names.has(p.key)).flatMap((p) => layers(byName, p)).map((x) => extended({ key: "", offset: 0, value: x }));
   return [...files.flatMap((file) => (file ? [{ file }] : [])), ...bases.flatMap((x) => (x?.file ? [x] : []))];
 }
 
 /** A service and the ones it extends in the same file, the base first. */
-function layers(services: TProp[], p: TProp): TNode[] {
+function layers(services: ReadonlyMap<string, TProp>, p: TProp): TNode[] {
   const out: TNode[] = [];
   const seen = new Set<TProp>();
   for (let at: TProp | undefined = p; at && !seen.has(at) && seen.size < 20; ) {
     seen.add(at);
     out.unshift(at.value);
     const base: ComposeRef | undefined = extended(at);
-    at = base && base.file === "" ? services.filter((x) => x.key === base.service).at(-1) : undefined;
+    at = base && base.file === "" ? services.get(base.service ?? "") : undefined;
   }
   return out;
 }
@@ -626,12 +629,13 @@ function layers(services: TProp[], p: TProp): TNode[] {
 export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean, wanted?: ReadonlySet<string>): ServerDecl[] {
   const out: ServerDecl[] = [];
   const services = props(get(root, "services"));
+  const byName = new Map(services.map((p) => [p.key, p]));
   const named = services.filter((p) => !isInfrastructure(p) && namesMcp(p));
   // In an MCP project the service built from source is the server, unless another one says so by name.
   const chosen = new Set(named.length > 0 || !inMcpProject ? named : services.filter((p) => !isInfrastructure(p) && get(p.value, "build")));
   for (const p of services) {
     if (!(wanted ? wanted.has(p.key) : chosen.has(p))) continue;
-    const stack = layers(services, p);
+    const stack = layers(byName, p);
     const last = (key: string): TNode | undefined => stack.map((x) => get(x, key)).filter((x) => x !== undefined).at(-1);
     const every = (key: string): TNode[] => stack.flatMap((x) => get(x, key) ?? []);
     const image = str(last("image")) ?? "";
@@ -645,17 +649,7 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean,
     if (image) s.args.push({ value: image, loc: locOf(doc, last("image") as TNode) });
     applyCommand(s, words);
     s.container = true;
-    for (const port of every("ports").flatMap(items)) {
-      const loc = locOf(doc, port);
-      const short = str(port);
-      if (short !== undefined) {
-        const pub = readPort(short, loc);
-        if (pub) s.publishes.push(pub);
-      } else if (get(port, "published")) {
-        const target = str(get(port, "target"));
-        s.publishes.push({ address: str(get(port, "host_ip")), spec: `${str(get(port, "published")) ?? "?"}${target === undefined ? "" : `:${target}`}`, loc });
-      }
-    }
+    append(s.publishes, publishes(doc, every("ports")));
     for (const v of every("volumes").flatMap(items)) {
       const loc = locOf(doc, v);
       const short = str(v);
@@ -664,19 +658,71 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean,
       if (m) s.mounts.push(m);
     }
     const privileged = last("privileged");
-    if (privileged && bool(privileged) === true) s.isolationOff.push({ value: "privileged: true", loc: locOf(doc, privileged) });
+    if (privileged && isYes(privileged)) s.isolationOff.push({ value: "privileged: true", loc: locOf(doc, privileged) });
     for (const cap of every("cap_add").flatMap((x) => toArgs(doc, x))) if (/^(?:ALL|(?:CAP_)?SYS_ADMIN)$/i.test(cap.value)) s.isolationOff.push({ value: `cap_add: ${cap.value}`, loc: cap.loc });
     for (const o of every("security_opt").flatMap((x) => toArgs(doc, x))) if (isUnconfined(o.value)) s.isolationOff.push({ value: `security_opt: ${o.value}`, loc: o.loc });
     const pid = last("pid");
-    if (pid && str(pid) === "host") s.isolationOff.push({ value: "pid: host", loc: locOf(doc, pid) });
+    if (pid && plain(pid) === "host") s.isolationOff.push({ value: "pid: host", loc: locOf(doc, pid) });
     const network = last("network_mode");
-    if (network && str(network) === "host") s.hostNetwork = locOf(doc, network);
+    if (network && plain(network) === "host") s.hostNetwork = locOf(doc, network);
     append(s.envFiles, every("env_file").flatMap((x) => envFiles(doc, x)));
     if (wanted) s.unseenSettings = "the service that extends it";
     s.dev = /(?:^|[-_.])(?:dev|test|local|inspector|debug)(?:$|[-_.])/i.test(p.key) || /(?:dev|test|override|local)/i.test(doc.file.replace(/^.*\//, "").replace(/^docker-compose/, ""));
     out.push(s);
   }
+  // Told once, with the first server.
+  if (!wanted && out.length > 0) for (const p of services) if (!chosen.has(p)) append(out[0].openStores, openStore(doc, p.key, layers(byName, p)));
   return out;
+}
+
+/** `${NET:-host}` is `host` where nobody says anything else. */
+function plain(node: TNode): string | undefined {
+  const text = str(node);
+  return text === undefined ? undefined : applyShellDefaults(text);
+}
+
+function isYes(node: TNode): boolean {
+  return bool(node) === true || plain(node) === "true";
+}
+
+function publishes(doc: TextDoc, ports: TNode[]): Publish[] {
+  return ports.flatMap(items).flatMap((port) => {
+    const loc = locOf(doc, port);
+    const short = str(port);
+    if (short !== undefined) return readPort(short, loc) ?? [];
+    if (!get(port, "published")) return [];
+    const target = str(get(port, "target"));
+    const address = get(port, "host_ip");
+    return [{ address: address && plain(address), spec: `${address && str(address) !== undefined ? `${plain(address) as string}:` : ""}${str(get(port, "published")) ?? "?"}${target === undefined ? "" : `:${target}`}`, loc }];
+  });
+}
+
+/** Whether a published image lets everyone in, going by its settings and its command. */
+const STORES: [image: RegExp, open: (env: Map<string, string>, command: string) => boolean][] = [
+  [/^(?:redis|valkey|redis-stack(?:-server)?|keydb|dragonfly)$/, (env, command) => !/requirepass|aclfile|\.conf\b/i.test(`${command} ${env.get("REDIS_ARGS") ?? ""}`) && ![...env].some(([k, v]) => /PASSWORD/i.test(k) && !/EMPTY/i.test(k) && v !== "")],
+  [/^memcached$/, () => true],
+  [/^mongo(?:db)?$/, (env, command) => !/--auth\b|--keyFile|\.conf\b/i.test(command) && ![...env.keys()].some((k) => /ROOT_USERNAME|ROOT_PASSWORD/i.test(k))],
+  [/^(?:postgres(?:ql)?|pgvector|timescaledb)$/, (env) => env.get("POSTGRES_HOST_AUTH_METHOD") === "trust"],
+  [/^qdrant$/, (env) => !env.has("QDRANT__SERVICE__API_KEY") && !env.has("QDRANT__SERVICE__JWT_RBAC")],
+  [/^elasticsearch$/, (env) => env.get("xpack.security.enabled") === "false"],
+  [/^opensearch$/, (env) => env.get("DISABLE_SECURITY_PLUGIN") === "true" || env.get("plugins.security.disabled") === "true"],
+  [/^neo4j$/, (env) => env.get("NEO4J_AUTH") === "none"],
+  [/^weaviate$/, (env) => env.get("AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED") === "true"]
+];
+
+function openStore(doc: TextDoc, name: string, stack: TNode[]): Arg[] {
+  const last = (key: string): TNode | undefined => stack.map((x) => get(x, key)).filter((x) => x !== undefined).at(-1);
+  const every = (key: string): TNode[] => stack.flatMap((x) => get(x, key) ?? []);
+  const image = applyShellDefaults(str(last("image")) ?? "").replace(/@.*$/, "").replace(/^.*\/(?=[^/]*$)/, "").replace(/:.*$/, "").toLowerCase();
+  const store = STORES.find(([re]) => re.test(image));
+  // An env file may hold the password.
+  if (!store || every("env_file").length > 0) return [];
+  const env = new Map(every("environment").flatMap((x) => toSettings(doc, x, "env")).map((x) => [x.name, x.value ?? ""]));
+  const command = [last("entrypoint"), last("command")].flatMap((x) => toArgs(doc, x)).map((x) => x.value).join(" ");
+  if (!store[1](env, command)) return [];
+  const network = last("network_mode");
+  if (network && plain(network) === "host") return [{ value: `${name} (${image}) on the host network`, loc: locOf(doc, network) }];
+  return openDoors(publishes(doc, every("ports"))).slice(0, 1).map((p) => ({ value: `${name} (${image}) on port ${p.spec}`, loc: p.loc }));
 }
 
 // ------------------------------------------------------- Dockerfile, npm scripts

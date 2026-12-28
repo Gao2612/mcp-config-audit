@@ -134,7 +134,12 @@ export function listens(s: ServerDecl): { setting: Setting; scope: AddressScope 
 }
 
 export function openPublishes(s: ServerDecl): ServerDecl["publishes"] {
-  return s.publishes.filter((p) => p.address === undefined || addressScope(p.address) === "any");
+  return openDoors(s.publishes);
+}
+
+/** The ones that take connections from every address. */
+export function openDoors(publishes: ServerDecl["publishes"]): ServerDecl["publishes"] {
+  return publishes.filter((p) => p.address === undefined || addressScope(p.address) === "any");
 }
 
 /** Who can open a connection to the server. */

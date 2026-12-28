@@ -284,6 +284,21 @@
     ]
   },
   {
+    "path": "should-flag/compose-env-file",
+    "about": "Closed by default, but the .env opens the port and leaves the token empty",
+    "expect": [
+      "no-auth-exposed:high",
+      "publish-all:medium"
+    ]
+  },
+  {
+    "path": "should-flag/compose-open-store",
+    "about": "A Redis without a password on every interface next to the server; the database with one is left alone",
+    "expect": [
+      "store-open:medium"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -300,7 +315,7 @@
   },
   {
     "path": "should-pass/compose-loopback",
-    "about": "Published on loopback only, with a key; other services are ignored",
+    "about": "Published on loopback only, with a key; so is the Redis next to it",
     "expect": []
   },
   {
@@ -381,6 +396,11 @@
   {
     "path": "should-pass/helm-signed-in",
     "about": "The same chart with a token by default, only inside the cluster",
+    "expect": []
+  },
+  {
+    "path": "should-pass/compose-env-file",
+    "about": "Open by default, but the .env closes the port and sets a token",
     "expect": []
   }
 ]
