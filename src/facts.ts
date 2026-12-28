@@ -43,14 +43,15 @@ const DOOR = /^(.*?)(?:^|_)(http|sse|transport|mcp)_(?:(.+)_)?(?:token|api_?key|
 const PLAIN = /^(?:mcp|fastmcp|server|http|sse|streamable|transport|proxy|gateway|access|admin|inbound|client|app|api|auth|bearer|shared|my|the)$/;
 /** Services that servers sign in to. `DATADOG_MCP_TOKEN` is for theirs, and `ACME_MCP_TOKEN` for this one. */
 const ELSEWHERE =
-  /^(?:datadog|dd|otel|otlp|sentry|splunk|honeycomb|newrelic|posthog|segment|mixpanel|amplitude|grafana|elastic|elasticsearch|opensearch|github|gitlab|bitbucket|gitea|slack|discord|telegram|twilio|sendgrid|notion|linear|jira|confluence|atlassian|asana|trello|airtable|figma|stripe|paypal|shopify|hubspot|salesforce|zendesk|intercom|openai|anthropic|claude|gemini|google|azure|aws|gcp|cloudflare|vercel|netlify|heroku|supabase|firebase|neon|openstack|os|mongodb|postgres|mysql|redis|qdrant|pinecone|weaviate|huggingface|hf|cohere|mistral|groq|replicate|tavily|exa|brave|firecrawl|npm|docker|dockerhub|sonarqube|snyk|pagerduty|okta)$/;
+  /^(?:datadog|dd|otel|otlp|sentry|splunk|honeycomb|newrelic|posthog|segment|mixpanel|amplitude|grafana|elastic|elasticsearch|opensearch|github|gitlab|bitbucket|gitea|slack|discord|telegram|twilio|sendgrid|notion|linear|jira|confluence|atlassian|asana|trello|airtable|figma|stripe|paypal|shopify|hubspot|salesforce|zendesk|intercom|openai|anthropic|claude|gemini|google|azure|aws|gcp|cloudflare|vercel|netlify|heroku|supabase|firebase|neon|openstack|os|mongodb|postgres|mysql|redis|qdrant|pinecone|weaviate|huggingface|hf|cohere|mistral|groq|replicate|tavily|exa|brave|firecrawl|npm|docker|dockerhub|sonarqube|snyk|pagerduty|okta|log|logs|logging|trace|tracing|metrics|webhook|upstream|downstream|smtp|db|database)$/;
 
 /** Whether a setting is a credential or address for signing in to this server. */
 function signIn(s: ServerDecl): (x: Setting) => boolean {
   let own: Set<string> | undefined;
   const isOwn = (w: string): boolean => (own ??= doorNames(s)).has(w);
   return (x) => {
-    if (x.key.length > 200) return false;
+    // `HTTP_PROXY_PASSWORD` is for the way out.
+    if (x.key.length > 200 || /^(?:https?|all|outbound)_proxy_/.test(x.key)) return false;
     if (INBOUND.test(x.key)) return true;
     if (HELD.test(x.key)) return false;
     const words = x.key.split("_");
@@ -73,10 +74,13 @@ function signIn(s: ServerDecl): (x: Setting) => boolean {
 /** What the server calls itself: its own name, and `DBMCP` where `DBMCP_HTTP_HOST=0.0.0.0` opens it. */
 function doorNames(s: ServerDecl): Set<string> {
   const own = ownWords(s);
+  // `acme-mcp /srv/github` works on something called github. Only the names in front say who the server is.
+  const first = ownWords({ ...s, args: s.args.filter((a) => !a.value.startsWith("-")).slice(0, 1) });
+  for (const w of own) if (ELSEWHERE.test(w) && !first.has(w)) own.delete(w);
   for (const w of [...own]) if (/^\w+mcp$/.test(w)) own.add(w.slice(0, -3));
   const opens = listens(s).filter((l) => l.scope === "any").map((l) => l.setting);
   for (const x of [...opens, ...s.settings.filter((y) => /_transport$/.test(y.key) && /^(?:http|sse|streamable[-_]?http)$/i.test(y.value ?? ""))]) {
-    if (x.origin === "env") for (const w of x.key.split("_").slice(0, 1)) own.add(w);
+    if (x.origin === "env") for (const w of x.key.split("_").slice(0, 1)) if (!ELSEWHERE.test(w)) own.add(w);
   }
   return own;
 }

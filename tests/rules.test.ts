@@ -202,7 +202,9 @@ test("only a sign-in to this server counts as one, not a token for another servi
     "DATADOG_MCP_TOKEN", "MCP_GITHUB_TOKEN", "MCP_POSTHOG_PROJECT_TOKEN", "SLACK_MCP_XOXC_TOKEN", "MDB_MCP_API_CLIENT_SECRET",
     // Tokens that were given out by somebody else.
     "GITHUB_OAUTH_TOKEN", "GOOGLE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "PINATA_JWT",
-    "OS_AUTH_URL", "ACME_HTTP_PASSWORD"
+    "OS_AUTH_URL", "ACME_HTTP_PASSWORD",
+    // The way out, and other parts of the program.
+    "HTTP_PROXY_PASSWORD", "UPSTREAM_MCP_TOKEN", "LOG_HTTP_AUTH_TOKEN"
   ]) assert.deepEqual(seen({ [name]: "${VALUE}" }), open, name);
 
   for (const name of [
@@ -215,6 +217,13 @@ test("only a sign-in to this server counts as one, not a token for another servi
   const script = { command: "node", args: ["dist/index.js"] };
   assert.deepEqual(seen({ NOTESD_HTTP_HOST: "0.0.0.0", NOTESD_HTTP_AUTH_TOKEN: "${VALUE}" }, script)[0], "bind-all:medium");
   assert.deepEqual(seen({ NOTESD_HTTP_HOST: "https://notes.example", NOTESD_HTTP_AUTH_TOKEN: "${VALUE}" }, script), open);
+  // Another service's name does not become the server's own through its address, its transport or a folder.
+  for (const [name, server] of [
+    [{ DATADOG_HTTP_HOST: "0.0.0.0", DATADOG_HTTP_AUTH_TOKEN: "${VALUE}" }, script],
+    [{ OTEL_TRANSPORT: "http", OTEL_HTTP_AUTH_TOKEN: "${VALUE}" }, script],
+    [{ GITHUB_HTTP_AUTH_TOKEN: "${VALUE}" }, { command: "npx", args: ["-y", "acme-mcp", "/srv/github"] }]
+  ] as const) assert.ok(seen(name, server).includes("no-auth-exposed:high"), JSON.stringify(name));
+  assert.deepEqual(seen({ GITHUB_HTTP_AUTH_TOKEN: "${VALUE}" }, { command: "npx", args: ["-y", "github-mcp"] }), closed);
   // Signing in with Keycloak is not the same as working on it.
   assert.deepEqual(seen({ KEYCLOAK_URL: "https://id.example" }, { command: "npx", args: ["-y", "keycloak-mcp"] }), open);
   // What is lent to callers is named.
