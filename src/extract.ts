@@ -1,9 +1,9 @@
 import { isUnconfined, readContainerRun, readDockerfile, readPort, readVolume, splitCommand, unwrapShell } from "./container.js";
 import { isSecretName } from "./secrets.js";
-import { makeSetting, normalizeKey, settingsFromArgs } from "./settings.js";
+import { applyShellDefaults, makeSetting, normalizeKey, settingsFromArgs } from "./settings.js";
 import { append } from "./append.js";
 import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, type TProp } from "./tree.js";
-import type { Arg, Loc, ModelText, ServerDecl, ServerKind, Setting, ToolDecl, ToolParam } from "./types.js";
+import type { Arg, Loc, ModelText, Publish, ServerDecl, ServerKind, Setting, ToolDecl, ToolParam } from "./types.js";
 
 export const CLIENT_SIGN_IN = "the client's own sign-in setting";
 
@@ -647,17 +647,7 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean,
     if (image) s.args.push({ value: image, loc: locOf(doc, last("image") as TNode) });
     applyCommand(s, words);
     s.container = true;
-    for (const port of every("ports").flatMap(items)) {
-      const loc = locOf(doc, port);
-      const short = str(port);
-      if (short !== undefined) {
-        const pub = readPort(short, loc);
-        if (pub) s.publishes.push(pub);
-      } else if (get(port, "published")) {
-        const target = str(get(port, "target"));
-        s.publishes.push({ address: str(get(port, "host_ip")), spec: `${str(get(port, "published")) ?? "?"}${target === undefined ? "" : `:${target}`}`, loc });
-      }
-    }
+    append(s.publishes, publishes(doc, every("ports")));
     for (const v of every("volumes").flatMap(items)) {
       const loc = locOf(doc, v);
       const short = str(v);
@@ -666,19 +656,41 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean,
       if (m) s.mounts.push(m);
     }
     const privileged = last("privileged");
-    if (privileged && bool(privileged) === true) s.isolationOff.push({ value: "privileged: true", loc: locOf(doc, privileged) });
+    if (privileged && isYes(privileged)) s.isolationOff.push({ value: "privileged: true", loc: locOf(doc, privileged) });
     for (const cap of every("cap_add").flatMap((x) => toArgs(doc, x))) if (/^(?:ALL|(?:CAP_)?SYS_ADMIN)$/i.test(cap.value)) s.isolationOff.push({ value: `cap_add: ${cap.value}`, loc: cap.loc });
     for (const o of every("security_opt").flatMap((x) => toArgs(doc, x))) if (isUnconfined(o.value)) s.isolationOff.push({ value: `security_opt: ${o.value}`, loc: o.loc });
     const pid = last("pid");
-    if (pid && str(pid) === "host") s.isolationOff.push({ value: "pid: host", loc: locOf(doc, pid) });
+    if (pid && plain(pid) === "host") s.isolationOff.push({ value: "pid: host", loc: locOf(doc, pid) });
     const network = last("network_mode");
-    if (network && str(network) === "host") s.hostNetwork = locOf(doc, network);
+    if (network && plain(network) === "host") s.hostNetwork = locOf(doc, network);
     append(s.envFiles, every("env_file").flatMap((x) => envFiles(doc, x)));
     if (wanted) s.unseenSettings = "the service that extends it";
     s.dev = /(?:^|[-_.])(?:dev|test|local|inspector|debug)(?:$|[-_.])/i.test(p.key) || /(?:dev|test|override|local)/i.test(doc.file.replace(/^.*\//, "").replace(/^docker-compose/, ""));
     out.push(s);
   }
   return out;
+}
+
+/** `${NET:-host}` is `host` where nobody says anything else. */
+function plain(node: TNode): string | undefined {
+  const text = str(node);
+  return text === undefined ? undefined : applyShellDefaults(text);
+}
+
+function isYes(node: TNode): boolean {
+  return bool(node) === true || plain(node) === "true";
+}
+
+function publishes(doc: TextDoc, ports: TNode[]): Publish[] {
+  return ports.flatMap(items).flatMap((port) => {
+    const loc = locOf(doc, port);
+    const short = str(port);
+    if (short !== undefined) return readPort(short, loc) ?? [];
+    if (!get(port, "published")) return [];
+    const target = str(get(port, "target"));
+    const address = get(port, "host_ip");
+    return [{ address: address && plain(address), spec: `${address && str(address) !== undefined ? `${plain(address) as string}:` : ""}${str(get(port, "published")) ?? "?"}${target === undefined ? "" : `:${target}`}`, loc }];
+  });
 }
 
 // ------------------------------------------------------- Dockerfile, npm scripts

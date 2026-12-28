@@ -8,6 +8,7 @@ import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer } from "./extract.js";
 import { extractKubernetes, type KubeObject, kubeObjects } from "./kubernetes.js";
 import { chartObjects, chartOf, outerCharts, type Reader } from "./helm.js";
+import { Interpolation, type Lookup } from "./interpolate.js";
 import { evaluate } from "./rules.js";
 import { shellServers } from "./shell.js";
 import { parseToml } from "./toml.js";
@@ -61,10 +62,15 @@ export function audit(options: AuditOptions): AuditResult {
   const projects = new ProjectIndex(base);
   const envFiles = files.filter((file) => isEnvFile(path.basename(file)));
   const queue: Job[] = files.filter((file) => !isEnvFile(path.basename(file))).map((file) => ({ file }));
-  const queued = new Set(files);
+  // A file that is taken in is a Compose file whatever it is called.
+  const queued = new Set(files.filter((file) => isComposeFile(path.basename(file))));
+  /** The folder of the Compose file that took it in, whose .env counts first. */
+  const started = new Map<string, string>();
   const refer: Refer = (from, ref, matters) => {
     const file = path.resolve(path.dirname(from), ref.file);
     const key = ref.service === undefined ? file : `${file}#${ref.service}`;
+    const project = started.get(from) ?? path.dirname(from);
+    if (!started.has(file)) started.set(file, project);
     if (queued.has(key) || excluded(toRelative(base, file), options.exclude ?? [])) return;
     queued.add(key);
     const problem = /[$:]/.test(ref.file) ? "was not looked up" : outside(base, file) ?? (isFile(file) ? undefined : "is not here");
@@ -73,6 +79,7 @@ export function audit(options: AuditOptions): AuditResult {
     } else queue.push({ file, compose: true, service: ref.service });
   };
   const manifests: Manifests = new Map();
+  const filled: Filled = new Map();
   const charts = new Set(files.filter((file) => path.basename(file) === "Chart.yaml").map((file) => path.dirname(file)));
   const settings = new EnvIndex(base, options.exclude ?? []);
   const take = (file: string, read: (rel: string) => ServerDecl[]): void => {
@@ -84,7 +91,7 @@ export function audit(options: AuditOptions): AuditResult {
         expandNested(s);
         settings.fill(s, file);
       }
-      append(hits, collect(found));
+      append(hits, collect(found, filled));
     } catch (e) {
       // One file made to break the audit must not hide what is in the others.
       unread.push({ file: rel, reason: `could not be audited: ${e instanceof Error ? e.message.split("\n")[0] : "unknown error"}` });
@@ -97,7 +104,7 @@ export function audit(options: AuditOptions): AuditResult {
       audited.push({ file, kinds: [...new Set(here.map((s) => s.kind))], servers: [...new Set(here.map((s) => s.name))] });
     }
   };
-  for (const job of queue) take(job.file, (rel) => readFile(job, rel, single, projects, unread, refer, manifests, charts));
+  for (const job of queue) take(job.file, (rel) => readFile({ ...job, project: started.get(job.file) }, rel, single, projects, unread, refer, manifests, charts, settings, filled));
   // Manifests of one folder are applied together.
   for (const [dir, objects] of manifests) take(dir, () => extractKubernetes(objects));
   const reader = chartReader(base, options.exclude ?? []);
@@ -146,11 +153,13 @@ function gradeOf(score: number | null): Grade {
   return score >= 90 ? "A" : score >= 75 ? "B" : score >= 60 ? "C" : score >= 40 ? "D" : "F";
 }
 
-function collect(servers: ServerDecl[]): Finding[] {
+function collect(servers: ServerDecl[], filled: Filled): Finding[] {
   const out = new Map<string, Finding>();
   for (const s of servers) {
     for (const h of evaluate(s)) {
       const info = CHECKS[h.check];
+      const names = filled.get(h.loc.file)?.get(h.loc.path);
+      if (names) h.evidence += ` (${[...names].slice(0, 5).join(" and ")} set in .env)`;
       const key = `${h.check}|${h.loc.file}|${h.loc.line}|${h.loc.column}|${h.evidence}`;
       const old = out.get(key);
       if (old && SEVERITY_RANK[old.severity] >= SEVERITY_RANK[h.severity]) continue;
@@ -205,7 +214,11 @@ interface Job {
   compose?: boolean;
   /** Only the service another file extends. */
   service?: string | undefined;
+  /** The folder of the Compose file that took it in. */
+  project?: string | undefined;
 }
+/** Variables that were filled in, by file and by the path of the value. */
+type Filled = Map<string, Map<string, Set<string>>>;
 /** Kubernetes objects by folder. */
 type Manifests = Map<string, KubeObject[]>;
 type Refer = (from: string, ref: ComposeRef, matters: boolean) => void;
@@ -373,7 +386,7 @@ function isCandidate(name: string): boolean {
   return (/\.(?:json|jsonc|json5)$/i.test(name) && !SKIP_JSON.test(name)) || /\.ya?ml$/i.test(name) || /\.toml$/i.test(name) || isDockerfile(name) || /\.(?:mcpb|dxt)$/i.test(name) || isGuide(name) || isEnvFile(name);
 }
 
-function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[], refer: Refer, manifests: Manifests, charts: Set<string>): ServerDecl[] {
+function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[], refer: Refer, manifests: Manifests, charts: Set<string>, settings: EnvIndex, filled: Filled): ServerDecl[] {
   const file = job.file;
   const name = path.basename(file);
   if (/\.(?:mcpb|dxt)$/i.test(name)) return readBundle(file, rel, unread);
@@ -413,6 +426,11 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
     const kube = !compose && !chartOf(file, charts) && KUBE_HINT.test(text) && /^apiVersion:/m.test(text) && !text.replace(/^[ \t]*#.*$/gm, "").includes("{{");
     if (!compose && !kube && !/^smithery\.ya?ml$/i.test(name) && !hints(YAML_HINT, text)) return [];
     const parsed = parseYaml(rel, text);
+    if (compose) {
+      const fill = new Interpolation(settings.project([...(job.project === undefined ? [] : [job.project]), path.dirname(file)]));
+      parsed.roots = parsed.roots.map((r) => fill.tree(r));
+      if (fill.used.size > 0) filled.set(rel, fill.used);
+    }
     if (kube) {
       const objects = kubeObjects(parsed.doc, parsed.roots);
       const dir = path.dirname(file);
@@ -475,6 +493,7 @@ class EnvIndex {
   readonly used = new Set<string>();
   private readonly known = new Map<string, ReturnType<typeof readEnv> | undefined>();
   private readonly git = new Map<string, Buffer | undefined>();
+  private readonly named = new Map<string, Map<string, string>>();
   private filled = 0;
   constructor(private readonly base: string, private readonly exclude: string[]) {}
 
@@ -494,6 +513,22 @@ class EnvIndex {
     const local = !isEnvTemplate(path.basename(file)) && staysLocal(file, this.git);
     const { set, shown } = readEnv(makeDoc(toRelative(this.base, file), text));
     return { set: set.map((x) => ({ ...x, local })), shown };
+  }
+
+  /** What the .env of a Compose project says, the first folder that knows a name first. */
+  project(folders: string[]): Lookup {
+    const files = [...new Set(folders)].flatMap((dir) => {
+      const file = path.join(dir, ".env");
+      return isFile(file) && !outside(this.base, file) && !excluded(toRelative(this.base, file), this.exclude) ? [file] : [];
+    });
+    return (name) => {
+      for (const file of files) {
+        if (!this.named.has(file)) this.named.set(file, new Map(this.read(file)?.set.map((x) => [x.name, x.value ?? ""])));
+        const value = this.named.get(file)?.get(name);
+        if (value !== undefined) return value;
+      }
+      return undefined;
+    };
   }
 
   /** Adds what a server's env files say. What the server sets itself wins, and so does a later file. */

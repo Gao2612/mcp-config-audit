@@ -284,6 +284,14 @@
     ]
   },
   {
+    "path": "should-flag/compose-env-file",
+    "about": "Closed by default, but the .env opens the port and leaves the token empty",
+    "expect": [
+      "no-auth-exposed:high",
+      "publish-all:medium"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -381,6 +389,11 @@
   {
     "path": "should-pass/helm-signed-in",
     "about": "The same chart with a token by default, only inside the cluster",
+    "expect": []
+  },
+  {
+    "path": "should-pass/compose-env-file",
+    "about": "Open by default, but the .env closes the port and sets a token",
     "expect": []
   }
 ]
