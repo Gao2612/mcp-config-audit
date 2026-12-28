@@ -217,7 +217,7 @@ function foldExamples(findings: Finding[], guides: Set<string>): Finding[] {
   for (const f of findings) {
     // One published port without a token is one thing to fix, however often and in whatever form the guide shows it.
     const port = /^(?:no-auth-exposed|publish-all|bind-all)$/.test(f.check);
-    if (f.check === "publish-all" && guides.has(f.file) && open.has(folder(f))) continue;
+    if ((f.check === "publish-all" || f.check === "bind-all") && guides.has(f.file) && open.has(folder(f))) continue;
     const key = port ? `${f.check}|${folder(f)}` : `${f.check}|${f.server}|${f.evidence}`;
     const first = guides.has(f.file) ? seen.get(key) : undefined;
     if (first) {

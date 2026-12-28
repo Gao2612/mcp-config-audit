@@ -76,7 +76,7 @@ There is no release yet, so pin a commit:
 
 The score starts at 100. A critical finding takes 45 off, a high one 20, a medium one 8. **Low findings are hints and take nothing off.** Grades: A from 90, B from 75, C from 60, D from 40.
 
-In an install guide, most findings count as medium at most, because an example shows one way to do it. A repeated example counts once, an open port counts once per guide folder, and an example that the text warns against is a hint.
+In an install guide, most findings count as medium at most, because an example shows one way to do it. A repeated example counts once, an open port counts once per guide folder, an open port with a token is a hint, and an example that the text warns against is a hint.
 
 There is no score when no MCP configuration was found, when only examples in guides were found, or when a configuration file could not be read in full: broken, larger than 2 MB, or a link that leaves the folder. `--fail-on` fails in all of these cases, so an empty scan never passes for a clean one.
 

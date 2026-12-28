@@ -31,11 +31,23 @@ test("documentation: findings point at the line in the guide", () => {
 
 test("documentation: an example counts for less than a configuration, unless it hides or runs something", () => {
   const open = { command: "x", args: ["--host", "0.0.0.0"], autoApprove: ["*"] };
-  assert.deepEqual(checks(auditFiles({ "README.md": json(open) })), ["auto-approve-all:medium", "bind-all:medium", "no-auth-exposed:medium"]);
+  assert.deepEqual(checks(auditFiles({ "README.md": json(open) })), ["auto-approve-all:medium", "no-auth-exposed:medium"]);
   assert.deepEqual(checks(auditFiles(mcp(open))), ["auto-approve-all:high", "bind-all:high", "no-auth-exposed:high"]);
   // One that is shown as a mistake is a hint.
   for (const words of ["Do not do this:", "❌ Insecure", "不要这样写："]) assert.deepEqual(checks(auditFiles({ "README.md": `${words}\n\n${json(downloads)}` })), ["download-run:low"], words);
   assert.deepEqual(checks(auditFiles({ "README.md": `Do not do this.\n\n## Install\n\n${json(downloads)}` })), ["download-run:critical"]);
+});
+
+test("documentation: how to share a server safely is a hint, and one for this machine alone is fine", () => {
+  const guide = (server: object) => checks(auditFiles({ "README.md": json(server) }));
+  const shared = { command: "notes", args: ["--transport", "http", "--host", "0.0.0.0"], env: { MCP_AUTH_TOKEN: "<your token>" } };
+  assert.deepEqual(guide(shared), ["bind-all:low"]);
+  assert.deepEqual(guide({ command: "docker", args: ["run", "-p", "8000:8000", "-e", "MCP_AUTH_TOKEN=<your token>", "acme/notes-mcp"] }), ["publish-all:low"]);
+  assert.deepEqual(guide({ command: "notes", args: ["--transport", "http", "--host", "127.0.0.1"] }), []);
+  // Without a token, or in a configuration, it counts as before.
+  assert.deepEqual(guide({ ...shared, env: {} }), ["no-auth-exposed:medium"]);
+  assert.deepEqual(checks(auditFiles(mcp(shared))), ["bind-all:medium"]);
+  assert.deepEqual(checks(auditFiles(mcp({ command: "notes", args: ["--transport", "http", "--host", "127.0.0.1"] }))), ["no-auth-network:low"]);
 });
 
 test("documentation: placeholders and ordinary examples are left alone", () => {
@@ -85,7 +97,7 @@ test("guide commands: a server added to a client is audited like its configurati
     `claude mcp add-json notes '${JSON.stringify(downloads)}'`,
     `code --add-mcp '${JSON.stringify({ name: "notes", ...downloads })}'`
   ]) assert.deepEqual(sh(line).findings.map((f) => [f.check, f.severity, f.server]), [["download-run", "critical", "notes"]], line);
-  assert.deepEqual(checks(sh("PS C:\\> claude mcp add notes `\n  -- npx notes --host 0.0.0.0", "powershell")), ["bind-all:medium", "no-auth-exposed:medium"]);
+  assert.deepEqual(checks(sh("PS C:\\> claude mcp add notes `\n  -- npx notes --host 0.0.0.0", "powershell")), ["no-auth-exposed:medium"]);
   assert.deepEqual(checks(sh("claude mcp add --transport http notes http://mcp.acme.dev/mcp")), ["cleartext-http:medium"]);
   assert.deepEqual(checks(sh("gemini mcp add --trust notes npx notes")), ["auto-approve-all:medium"]);
   // Put together here, so that no scanner takes it for a real one.
@@ -113,7 +125,6 @@ test("guide commands: ordinary ones are left alone", () => {
 
 test("guide commands: docker run is read with its options, and one open port is one finding", () => {
   assert.deepEqual(checks(sh("sudo docker run --privileged -v /:/host acme/notes-mcp")), ["fs-root:medium", "isolation-off:medium", "runs-as-root:medium"]);
-  assert.deepEqual(checks(sh("docker run -p 127.0.0.1:8000:8000 acme/notes-mcp --transport http")), ["no-auth-network:low"]);
   assert.deepEqual(checks(sh("docker run -p 8000:8000 redis/mcp-redis")), ["no-auth-exposed:medium"]);
   const r = auditFiles({ "README.md": block("sh", "docker run -p 8000:8000 acme/notes-mcp\ndocker run -d -p 9000:9000 acme/notes-mcp") + json({ command: "docker", args: ["run", "-p", "8000:8000", "acme/notes-mcp"] }), ...mcp({ command: "node" }) });
   assert.deepEqual(r.findings.map((f) => `${f.check}:${f.severity} ${f.line} ${f.evidence}`), ["no-auth-exposed:medium 2 port 8000:8000 (2 more like it in the documentation)"]);

@@ -230,7 +230,6 @@
     "about": "A README tells people to open the server to the network and approve everything",
     "expect": [
       "no-auth-exposed:medium",
-      "bind-all:medium",
       "auto-approve-all:medium"
     ]
   },
