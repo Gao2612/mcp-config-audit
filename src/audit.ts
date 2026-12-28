@@ -447,7 +447,7 @@ class EnvIndex {
     } catch {
       return undefined;
     }
-    const local = !isEnvTemplate(path.basename(file)) && staysLocal(this.base, file, this.git);
+    const local = !isEnvTemplate(path.basename(file)) && staysLocal(file, this.git);
     const { set, shown } = readEnv(makeDoc(toRelative(this.base, file), text));
     return { set: set.map((x) => ({ ...x, local })), shown };
   }

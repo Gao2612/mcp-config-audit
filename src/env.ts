@@ -63,10 +63,11 @@ function closing(text: string, from: number, quote: string): number | undefined 
 }
 
 /**
- * Whether an env file stays on this machine: Git is told to ignore it and does
- * not hold it already. A credential in such a file is where it belongs.
+ * Whether an env file stays on this machine: it is in a Git repository that is
+ * told to ignore it and does not hold it already. A credential in such a file is
+ * where it belongs. Without the repository this is a copy, and so is the file.
  */
-export function staysLocal(base: string, file: string, cache = new Map<string, Buffer | undefined>()): boolean {
+export function staysLocal(file: string, cache = new Map<string, Buffer | undefined>()): boolean {
   const read = (name: string): Buffer | undefined => {
     if (!cache.has(name)) cache.set(name, readSmall(name));
     return cache.get(name);
@@ -77,15 +78,13 @@ export function staysLocal(base: string, file: string, cache = new Map<string, B
     if (exists(path.join(dir, ".git")) || path.dirname(dir) === dir) break;
   }
   const root = folders[folders.length - 1];
-  const git = exists(path.join(root, ".git"));
+  if (!isRepository(path.join(root, ".git"))) return false;
   const inside = (dir: string): string => path.relative(dir, file).split(path.sep).join("/");
   for (const dir of folders) {
-    // Without a repository, only the audited folder has a say.
-    if (!git && path.relative(base, dir).startsWith("..")) return false;
     const verdict = ignoredBy(read(path.join(dir, ".gitignore"))?.toString("utf8") ?? "", inside(dir));
     // The nearest file that says anything decides.
     if (verdict === undefined) continue;
-    const index = verdict && git ? read(path.join(root, ".git", "index")) : undefined;
+    const index = verdict ? read(path.join(root, ".git", "index")) : undefined;
     return verdict && !(index && tracks(index, inside(root)));
   }
   return false;
@@ -127,6 +126,11 @@ function fits(rule: string, name: string): boolean {
   }
   while (rule[r] === "*") r++;
   return r === rule.length;
+}
+
+/** A folder with a `HEAD` in it, or the file that stands for one in a worktree or submodule. */
+function isRepository(git: string): boolean {
+  return exists(path.join(git, "HEAD")) || (exists(git) && !fs.lstatSync(git).isDirectory());
 }
 
 function exists(file: string): boolean {
