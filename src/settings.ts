@@ -86,7 +86,8 @@ export function toggle(s: Setting, subject: RegExp, context: { test(word: string
 
 /** Every spelling of "all interfaces" that common socket libraries accept. */
 const ANY_ADDRESS = /^(?:tcp:\/\/|https?:\/\/|wss?:\/\/)?(?:0+(?:\.0+){0,3}|0x0+|\[?(?:::|(?:0+:){7}0+|::0+|::ffff:0\.0\.0\.0)\]?|\*|\+)(?::\d+)?(?:\/.*)?$/i;
-const LOOPBACK = /^(?:tcp:\/\/|https?:\/\/)?(?:127(?:\.\d+){1,3}|localhost|\[?::1\]?)(?::\d+)?(?:\/.*)?$/i;
+// `*.localhost` and `localhost.` resolve to loopback (RFC 6761); `::ffff:127.0.0.1` and the expanded `0:…:1` are `::1`/`127.0.0.1` in other spellings.
+const LOOPBACK = /^(?:tcp:\/\/|https?:\/\/)?(?:127(?:\.\d+){1,3}|(?:[\w-]+\.)*localhost\.?|\[?(?:::1|(?:0+:){7}0*1|::ffff:(?:127(?:\.\d+){1,3}|7f[0-9a-f]{2}:[0-9a-f]{1,4}))\]?)(?::\d+)?(?:\/.*)?$/i;
 /** A Unix socket, a Windows named pipe or a Linux abstract socket: only this machine, gated by file permissions. */
 const LOCAL_IPC = /^(?:(?:unix|ipc|npipe):(?:\/\/)?\S+|\\\\[.?]\\pipe\\\S+|@[\w./-]+|(?:\/|\.\.?\/|~\/)[^\s]*\.sock(?:et)?)$/i;
 

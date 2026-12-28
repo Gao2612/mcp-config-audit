@@ -5,7 +5,7 @@ import { auditFiles, checks, described, mcp } from "./helpers.js";
 test("listen addresses in every spelling", () => {
   for (const args of [["--host", "0.0.0.0"], ["--host=0.0.0.0"], ["--bind", "[::]:8080"], ["--address", ":8080"], ["-h", "0.0.0.0"], ["--listen", "*"], ["--mcp-host", "::"]])
     assert.deepEqual(checks(auditFiles(mcp({ command: "x", args }))), ["bind-all:high", "no-auth-exposed:high"], args.join(" "));
-  for (const args of [["--host", "127.0.0.1"], ["--host", "localhost"], ["--bind", "[::1]:8080"]]) assert.deepEqual(checks(auditFiles(mcp({ command: "x", args }))), ["no-auth-network:low"], args.join(" "));
+  for (const args of [["--host", "127.0.0.1"], ["--host", "localhost"], ["--bind", "[::1]:8080"], ["--host", "app.localhost"], ["--host", "localhost."], ["--bind", "[::ffff:127.0.0.1]:8080"], ["--bind", "[0:0:0:0:0:0:0:1]:8080"]]) assert.deepEqual(checks(auditFiles(mcp({ command: "x", args }))), ["no-auth-network:low"], args.join(" "));
   // stdio wins: the host setting is not used.
   assert.deepEqual(checks(auditFiles(mcp({ command: "x", args: ["--transport", "stdio", "--host", "0.0.0.0"] }))), []);
   assert.deepEqual(checks(auditFiles(mcp({ command: "sh", args: ["-c", "MCP_HOST=0.0.0.0 exec acme-mcp"] }))), ["bind-all:high", "no-auth-exposed:high"]);
