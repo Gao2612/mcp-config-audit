@@ -85,14 +85,14 @@ function authentication(s: ServerDecl, add: Add): void {
   if (reach.scope === "any") {
     const lends = outboundCredentials(s);
     // `# AUTH_REQUIRED=true` is how a file shows what holds without it.
-    const byDefault = s.shown.find((x) => authSwitch(x, own) === "on" && x.value !== "");
+    const byDefault = s.kind !== "env-file" ? undefined : s.shown.find((x) => authSwitch(x, own) === "on" && x.value !== "");
     const unseen = s.unseenSettings ? `${s.unseenSettings} may hold the token` : byDefault ? `${byDefault.name} is commented out, and may be on by default` : undefined;
     const blank = blankSignIn(s);
     const evidence =
       redact(reach.source.text) +
       (strong ? "; it can run commands" : "") +
       (lends.length > 0 ? `; it also lends callers ${lends.slice(0, 3).join(", ")}` : "") +
-      (unseen ? `; ${unseen}, so check there` : blank ? `; ${blank.name} is ${s.shown.includes(blank) ? "commented out" : "empty"}` : "");
+      (unseen ? `; ${unseen}, so check there` : blank ? `; ${blank.name} is ${s.shown.includes(blank) ? "commented out" : "empty"}` : s.missingEnvFile ? `; ${redact(s.missingEnvFile.slice(0, 200))}, which was not found here, may hold the token` : "");
     add("no-auth-exposed", unseen ? "low" : "high", unseen ? "low" : "medium", reach.source.loc, evidence);
   } else if (s.kind !== "package-script" && s.kind !== "dockerfile" && reach.scope !== "container") {
     add("no-auth-network", "low", "low", reach.source.loc, redact(reach.source.text));

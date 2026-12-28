@@ -100,6 +100,22 @@ test("env files: what a server is started with is read together with the rest", 
   assert.deepEqual(script("HOST=127.0.0.1\n"), []);
 });
 
+test("env files: one that is named on the command line and is not here takes nothing off", () => {
+  const start = (args: string[], files = {}) => auditFiles({ "mcp.json": { mcpServers: { notes: { command: "node", args: [...args, "server.js", "--host", "0.0.0.0"] } } }, ...files });
+  const open = ["bind-all:high", "no-auth-exposed:high"];
+  assert.deepEqual(checks(start([])), open);
+  for (const args of [["--env-file=.env"], ["--env-file", "missing.env"], ["--env-file-if-exists=.env"], ["--env-file=/etc/notes.env"], ["--env-file=../.env"]]) {
+    const r = start(args);
+    assert.deepEqual(checks(r), open, args.join(" "));
+    assert.match(r.findings.find((f) => f.check === "no-auth-exposed")!.evidence, /env, which was not found here, may hold the token/);
+  }
+  // One that is here decides, but not by what it has commented out.
+  assert.deepEqual(checks(start(["--env-file=.env"], { ".env": "MCP_AUTH_TOKEN=${T}\n" })), ["bind-all:medium"]);
+  assert.deepEqual(checks(start(["--env-file=.env"], { ".env": "# AUTH_REQUIRED=true\n" })), open);
+  // A Compose file says where its settings are, and that stays a hint.
+  assert.ok(checks(auditFiles(compose("    env_file: .env\n"))).includes("no-auth-exposed:low"));
+});
+
 test("env files are read the way dotenv does it", () => {
   const read = (text: string) => readEnv(makeDoc(".env", text)).set.map((x) => [x.name, x.value]);
   assert.deepEqual(read("\ufeffA=1\r\n export B = two words # note\nC=\"x # y\"\nD='a\nb'\nE=\nF=a#b\nnot a line\nA=2"), [["B", "two words"], ["C", "x # y"], ["D", "a\nb"], ["E", ""], ["F", "a#b"], ["A", "2"]]);
