@@ -316,3 +316,10 @@ test("a payload far into a long start command is still found and shown", () => {
   assert.match(f?.evidence ?? "", /get\.example\.invalid\/a \| sh/);
   assert.deepEqual(checks(auditFiles(sh(`${"echo step; ".repeat(3000)}acme-mcp`))), []);
 });
+
+test("a long chain of Compose services that extend each other is read in good time", () => {
+  const start = Date.now();
+  const r = auditFiles({ "compose.yml": `services:\n${Array.from({ length: 12_000 }, (_, i) => `  mcp${i}: { extends: mcp${i + 1}, ports: ["127.0.0.1:1:1"] }\n`).join("")}` });
+  assert.equal(r.summary.servers, 12_000);
+  assert.ok(Date.now() - start < 15_000, `${Date.now() - start} ms`);
+});

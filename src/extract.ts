@@ -605,19 +605,20 @@ export function composeRefs(root: TNode, servers: ServerDecl[]): ComposeRef[] {
   });
   const names = new Set(servers.map((s) => s.name));
   const services = props(get(root, "services"));
-  const bases = services.filter((p) => names.has(p.key)).flatMap((p) => layers(services, p)).map((x) => extended({ key: "", offset: 0, value: x }));
+  const byName = new Map(services.map((p) => [p.key, p]));
+  const bases = services.filter((p) => names.has(p.key)).flatMap((p) => layers(byName, p)).map((x) => extended({ key: "", offset: 0, value: x }));
   return [...files.flatMap((file) => (file ? [{ file }] : [])), ...bases.flatMap((x) => (x?.file ? [x] : []))];
 }
 
 /** A service and the ones it extends in the same file, the base first. */
-function layers(services: TProp[], p: TProp): TNode[] {
+function layers(services: ReadonlyMap<string, TProp>, p: TProp): TNode[] {
   const out: TNode[] = [];
   const seen = new Set<TProp>();
   for (let at: TProp | undefined = p; at && !seen.has(at) && seen.size < 20; ) {
     seen.add(at);
     out.unshift(at.value);
     const base: ComposeRef | undefined = extended(at);
-    at = base && base.file === "" ? services.filter((x) => x.key === base.service).at(-1) : undefined;
+    at = base && base.file === "" ? services.get(base.service ?? "") : undefined;
   }
   return out;
 }
@@ -626,12 +627,13 @@ function layers(services: TProp[], p: TProp): TNode[] {
 export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean, wanted?: ReadonlySet<string>): ServerDecl[] {
   const out: ServerDecl[] = [];
   const services = props(get(root, "services"));
+  const byName = new Map(services.map((p) => [p.key, p]));
   const named = services.filter((p) => !isInfrastructure(p) && namesMcp(p));
   // In an MCP project the service built from source is the server, unless another one says so by name.
   const chosen = new Set(named.length > 0 || !inMcpProject ? named : services.filter((p) => !isInfrastructure(p) && get(p.value, "build")));
   for (const p of services) {
     if (!(wanted ? wanted.has(p.key) : chosen.has(p))) continue;
-    const stack = layers(services, p);
+    const stack = layers(byName, p);
     const last = (key: string): TNode | undefined => stack.map((x) => get(x, key)).filter((x) => x !== undefined).at(-1);
     const every = (key: string): TNode[] => stack.flatMap((x) => get(x, key) ?? []);
     const image = str(last("image")) ?? "";
