@@ -19,6 +19,7 @@
 - **工具列表：** 保存下来的 `tools/list` 结果或 server card
 - **部署文件：** Compose（连同它 `include` 和 `extends` 的文件）、Dockerfile、`docker run` 参数、`smithery.yaml`，以及 MCP server 项目里 `package.json` 的脚本
 - **Kubernetes 部署文件：** 名字里带 MCP 的容器，连同同一文件夹里的 Service、Ingress、ConfigMap、Secret 和角色绑定
+- **Helm chart：** 按 `values.yaml` 里的默认值，看它会装出什么来，再照上面那样查，`charts` 文件夹里的子 chart 也算。不需要装 Helm，也不会运行任何东西
 - **环境变量文件：** MCP 项目里的 `.env`、`.env.example` 这类文件，以及 Compose、`docker run`、客户端或 npm 脚本启动 server 时读的那些
 - **安装说明：** `README`、`llms-install.md` 这类说明里让人照抄的客户端配置，`claude mcp add`、`docker run` 这类命令，以及手动启动 server 的命令，比如 `npx some-mcp --host 0.0.0.0`
 
@@ -85,7 +86,8 @@ npm run self-test
 - **看不到代码里的鉴权。** “没有配置鉴权”只表示配置里没写，下结论前请再看一下 server 本身。
 - **不联网。** server 实际发出的工具描述可能和文件里的不一样，可以把它的 `tools/list` 结果存下来一起审计。
 - **认的是说法，不是意思。** `CA-004` 认识中英文的常见说法，“忽略之前的指令”另外还认八种语言，换一种新说法就可能漏掉。
-- **还不读：** Helm chart 和其他带 `{{ }}` 的模板。Kustomize 的 overlay 不会合并，网络策略和网关自己的登录策略也不算在内。
+- **Helm chart 按默认值来查。** 换别的值，可能开得更多，也可能关上。安装时才知道的内容，比如随机密码，或者文件夹里没有的公共 chart 提供的模板，一律算未知。填不出来的模板会点名，这时不打分。
+- **还不读：** Helm chart 以外带 `{{ }}` 的模板。Kustomize 的 overlay 不会合并，网络策略和网关自己的登录策略也不算在内。
 - **只认名字里带 MCP 的：** Kubernetes 容器的镜像、名字、命令或变量里带 MCP，才算 server。说明里的启动命令，只有程序、包或模块名里带 MCP，或在 MCP 项目里启动脚本时才会读。
 - **会跳过：** 装好或构建出来的代码，比如 `node_modules`、`vendor`、`dist`、`build`。要查的话，直接把命令指向那个文件夹。
 - **单独一个环境变量文件看不出 server 怎么启动，** 所以除了密钥，最高只算 medium。在 Git 仓库里，`.env` 已被忽略时，密钥放在里面是对的，不会报；没有 `.git` 的目录是别处拷来的，照样会报。

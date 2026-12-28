@@ -8,6 +8,8 @@ import type { Arg, Loc, Mount, Publish, ServerDecl, Setting } from "./types.js";
 export interface KubeObject {
   doc: TextDoc;
   node: TNode;
+  /** Where the next object of the file starts. */
+  end: number;
 }
 
 interface Named extends KubeObject {
@@ -18,13 +20,16 @@ interface Named extends KubeObject {
 
 /** What `kubectl apply -f folder` would take from a file. */
 export function kubeObjects(doc: TextDoc, roots: TNode[]): KubeObject[] {
-  return roots.flatMap((node) => {
+  return roots.flatMap((node, i) => {
+    const end = roots[i + 1]?.offset ?? doc.text.length + 1;
     if (str(get(node, "kind")) === undefined || str(get(node, "apiVersion")) === undefined) return [];
-    return /List$/.test(str(get(node, "kind")) as string) ? items(get(node, "items")).map((n) => ({ doc, node: n })) : [{ doc, node }];
+    return /List$/.test(str(get(node, "kind")) as string) ? items(get(node, "items")).map((n) => ({ doc, node: n, end })) : [{ doc, node, end }];
   });
 }
 
 const WORKLOAD = /^(?:Pod|Deployment|StatefulSet|DaemonSet|ReplicaSet|Job|CronJob)$/;
+/** Published images that are a database and nothing else. */
+const DATABASE = /^(?:postgres(?:ql)?|pgvector|timescaledb|mysql|mariadb|redis|valkey|memcached|mongo(?:db)?)(?::|$)/i;
 const MAX_SERVERS = 2000;
 /** Hostile files can put thousands of doors before every server, or thousands of settings into each. */
 const MAX_DOORS = 50;
@@ -39,6 +44,8 @@ export function extractKubernetes(objects: KubeObject[]): ServerDecl[] {
   const world = new World(all);
   return all
     .filter((o) => WORKLOAD.test(o.kind))
+    // `helm test` starts it, and it is gone when it is done.
+    .filter((o) => !/\btest\b/.test(pairs(get(get(o.node, "metadata"), "annotations")).get("helm.sh/hook") ?? ""))
     .flatMap((o) => {
       const pod = podOf(o);
       // An MCP project's folders also hold clusters to test it on, so the name has to say which one is the server.
@@ -76,9 +83,12 @@ function namesMcp(o: Named, container: TNode): boolean {
   const name = str(get(container, "name")) ?? "";
   // The image's own name, not the registry or the organization in front of it.
   const image = (str(get(container, "image")) ?? "").replace(/@.*$/, "").replace(/^.*\/(?=[^/]*$)/, "");
-  if (/mcp/i.test(image) || /mcp/i.test(name)) return true;
-  if (INFRASTRUCTURE.test(image) || INFRASTRUCTURE.test(name)) return false;
   const line = [...items(get(container, "command")), ...items(get(container, "args"))].map(str).join(" ");
+  // The database of an MCP server is often called `mcp-postgres`.
+  if (/mcp/i.test(image)) return true;
+  if (DATABASE.test(image) && !/mcp/i.test(line)) return false;
+  if (/mcp/i.test(name)) return true;
+  if (INFRASTRUCTURE.test(image) || INFRASTRUCTURE.test(name)) return false;
   return /(?:^|[^a-z])mcp|mcp(?:[^a-z]|$)/i.test(`${o.name} ${line}`) || items(get(container, "env")).some((e) => MCP_VARIABLE.test(str(get(e, "name")) ?? ""));
 }
 
@@ -96,6 +106,9 @@ function server(owner: Named, pod: Pod, container: TNode, world: World): ServerD
   if (command.length === 0 && args[0]?.value.startsWith("-")) command.push({ value: name, loc: args[0].loc });
   applyCommand(s, [...command, ...args]);
   s.container = true;
+  // A template may set a token there, under a condition that is not known.
+  const next = containersOf(pod.spec).find((c) => c.offset > container.offset)?.offset ?? owner.end;
+  if (hasGap(owner, container.offset, next)) s.unseenSettings ??= "a part of the chart that is decided at install time";
 
   const at = (node: TNode): Loc => locOf(doc, node);
   const isTrue = (node: TNode | undefined): node is TNode => node !== undefined && bool(node) === true;
@@ -125,6 +138,10 @@ function server(owner: Named, pod: Pod, container: TNode, world: World): ServerD
   return s;
 }
 
+function hasGap(o: KubeObject, from: number, to: number): boolean {
+  return o.doc.gaps?.some((g) => g >= from && g <= to) ?? false;
+}
+
 function hostFolders(doc: TextDoc, spec: TNode, container: TNode): Mount[] {
   const readOnly = new Map(items(get(container, "volumeMounts")).map((m) => [str(get(m, "name")), bool(get(m, "readOnly")) === true]));
   return items(get(spec, "volumes")).flatMap((v) => {
@@ -141,7 +158,7 @@ function readEnvironment(s: ServerDecl, owner: Named, container: TNode, world: W
     const ref = get(from, "configMapRef") ?? get(from, "secretRef");
     const data = world.all(owner, get(from, "configMapRef") ? "ConfigMap" : "Secret", str(get(ref, "name")) ?? "");
     if (data) for (const x of data.values()) found.set(prefix + x.name, prefix ? makeSetting(prefix + x.name, x.value, "env", x.loc) : x);
-    else s.unseenSettings = get(from, "configMapRef") ? "a ConfigMap" : "a Secret";
+    if (!data || world.isPartial(owner, get(from, "configMapRef") ? "ConfigMap" : "Secret", str(get(ref, "name")) ?? "")) s.unseenSettings = get(from, "configMapRef") ? "a ConfigMap" : "a Secret";
   }
   for (const e of items(get(container, "env"))) {
     const name = str(get(e, "name"));
@@ -199,6 +216,12 @@ class World {
     const data = this.data(owner, kind, name);
     this.filled += data?.size ?? 0;
     return this.filled > MAX_FILLED ? undefined : data;
+  }
+
+  /** A template left something out of it that is not known here. */
+  isPartial(owner: Named, kind: "ConfigMap" | "Secret", name: string): boolean {
+    const o = this.find(kind, owner.namespace, name);
+    return o !== undefined && hasGap(o, o.node.offset, o.end);
   }
 
   data(owner: Named, kind: "ConfigMap" | "Secret", name: string): Map<string, Setting> | undefined {

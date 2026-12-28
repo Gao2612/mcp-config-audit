@@ -307,7 +307,8 @@ function defaults(s: ServerDecl, add: Add): void {
     else if (/(?:^|_)(?:cors_allow_(?:all|any)(?:_origins?)?|allow_(?:all|any)_origins?|cors_(?:all|any)(?:_origins?)?)$/.test(x.key) && asBool(x) === true) anyOrigin.push(x);
     if (!/cookie_(?:http_?only|same_?site)$/.test(x.key) && toggle(x, /(?:^|_)csrf(?=_|$)/, /./) === "off") add("csrf-off", "medium", "high", x.loc, evidence);
     if ((x.value?.trim() === "*" && /(?:^|_)(?:allowed_hosts?|trusted_hosts?)$/.test(x.key)) || toggle(x, /(?:^|_)(?:dns_rebinding|host_check|host_validation|host_header|origin_check|origin_validation)(?=_|$)/, /./) === "off") add("host-check-off", "medium", "medium", x.loc, evidence);
-    if ((TLS_KEY.test(x.key) && asBool(x) === false) || (TLS_SKIP_KEY.test(x.key) && asBool(x) === true)) add("tls-verify-off", /^node_tls/.test(x.key) ? "high" : "medium", "high", x.loc, evidence);
+    // `SKIP_SSL_VERIFY=false` skips nothing.
+    if ((TLS_KEY.test(x.key) && !/(?:^|_)(?:skip|no|disable|ignore)_(?:(?:ssl|tls|cert)_)*verif(?:y|ication)(?:_|$)/.test(x.key) && asBool(x) === false) || (TLS_SKIP_KEY.test(x.key) && asBool(x) === true)) add("tls-verify-off", /^node_tls/.test(x.key) ? "high" : "medium", "high", x.loc, evidence);
     // Telemetry usually goes to a collector next door, without TLS on purpose.
     else if (!/^otel_/.test(x.key) && /(?:^|_)(?:insecure|allow_insecure|ssl_cert_reqs)$/.test(x.key) && (/cert_reqs$/.test(x.key) ? /^(?:none|cert_none|0)$/i.test(x.value ?? "") && !ownCertificate(s, x) : asBool(x) === true)) add("tls-verify-off", "medium", "low", x.loc, evidence);
     // Sent to a collector that is set right here, it does not leave for the author.
