@@ -34,7 +34,52 @@ export function authSwitch(s: Setting, own: Set<string> = NO_WORDS): "on" | "off
 
 /** A credential callers have to present, as opposed to one the server uses elsewhere. */
 const INBOUND = /^(?:(?:mcp|fastmcp|server|http|sse|proxy|gateway|access|admin|inbound|client|app|my|the)_)*(?:auth_token|auth_key|auth_secret|bearer_token|bearer|token|api_?key|api_?keys|api_?token|password|secret|shared_secret|auth_password|basic_auth|access_token|access_key|secret_key|jwt_secret|jwt_signing_key|auth_tokens?)$/;
-const INBOUND_ANY = /^supergateway_api_key$|(?:^|_)(?:http|sse|transport)_(?:auth_token|auth_key|auth_secret|bearer_token)$|(?:^|_)mcp_(?:\w+_)?(?:token|api_?key|auth_?key|access_?key|secret|password)$|(?:^|_)(?:oauth|oidc|jwks|jwt|introspection|auth0|authkit|workos|keycloak|clerk|cognito)(?:_|$)|(?:^|_)(?:session|cookie|better_auth|next_?auth)_secret$|(?:^|_)(?:auth|issuer)_(?:url|issuer|server|domain|audience|provider)s?$|^(?:issuer|allowed_(?:users|emails|tokens|api_keys))$/;
+const SIGN_IN =
+  /^supergateway_api_key$|(?:^|_)(?:oauth|oidc|jwks|jwt|introspection|auth0|authkit|workos|keycloak|clerk|cognito)(?:_|$)|(?:^|_)(?:session|cookie|better_auth|next_?auth)_secret$|(?:^|_)(?:auth_(?:issuer|domain|audience|provider)|issuer_(?:url|issuer|server|domain|audience|provider))s?$|^(?:issuer|allowed_(?:users|emails|tokens|api_keys))$/;
+/** A token that somebody else gave out, held to be shown to them: `GITHUB_OAUTH_TOKEN`, `PINATA_JWT`. */
+const HELD = /(?:^|_)(?:oauth|jwt)_(?:\w+_)?(?:tokens?|credentials?|creds)$|_jwt$/;
+const IDENTITY = /^(?:auth0|workos|keycloak|clerk|cognito)$/;
+const DOOR = /^(.*?)(?:^|_)(http|sse|transport|mcp)_(?:(.+)_)?(?:token|api_?key|auth_?key|auth_?secret|access_?key|secret|password)$/;
+const PLAIN = /^(?:mcp|fastmcp|server|http|sse|streamable|transport|proxy|gateway|access|admin|inbound|client|app|api|auth|bearer|shared|my|the)$/;
+/** Services that servers sign in to. `DATADOG_MCP_TOKEN` is for theirs, and `ACME_MCP_TOKEN` for this one. */
+const ELSEWHERE =
+  /^(?:datadog|dd|otel|otlp|sentry|splunk|honeycomb|newrelic|posthog|segment|mixpanel|amplitude|grafana|elastic|elasticsearch|opensearch|github|gitlab|bitbucket|gitea|slack|discord|telegram|twilio|sendgrid|notion|linear|jira|confluence|atlassian|asana|trello|airtable|figma|stripe|paypal|shopify|hubspot|salesforce|zendesk|intercom|openai|anthropic|claude|gemini|google|azure|aws|gcp|cloudflare|vercel|netlify|heroku|supabase|firebase|neon|openstack|os|mongodb|postgres|mysql|redis|qdrant|pinecone|weaviate|huggingface|hf|cohere|mistral|groq|replicate|tavily|exa|brave|firecrawl|npm|docker|dockerhub|sonarqube|snyk|pagerduty|okta)$/;
+
+/** Whether a setting is a credential or address for signing in to this server. */
+function signIn(s: ServerDecl): (x: Setting) => boolean {
+  let own: Set<string> | undefined;
+  const isOwn = (w: string): boolean => (own ??= doorNames(s)).has(w);
+  return (x) => {
+    if (x.key.length > 200) return false;
+    if (INBOUND.test(x.key)) return true;
+    if (HELD.test(x.key)) return false;
+    const words = x.key.split("_");
+    // A server for Keycloak signs in to the Keycloak it works on.
+    if (SIGN_IN.test(x.key) && !words.some((w) => IDENTITY.test(w) && isOwn(w))) return true;
+    const at = /^(.*?)(?:^|_)auth_(?:url|server)s?$/.exec(x.key);
+    if (at) return at[1].split("_").every((w) => w === "" || PLAIN.test(w) || (isOwn(w) && !ELSEWHERE.test(w)));
+    const m = DOOR.exec(x.key);
+    // An API client's secret is what a server shows elsewhere.
+    if (!m || /(?:^|_)api_client_secret$/.test(x.key)) return false;
+    if (m[2] !== "mcp" && !/_(?:auth_?(?:token|key|secret)|bearer_token)$/.test(x.key)) return false;
+    const before = m[1].split("_").filter((w) => w !== "" && !PLAIN.test(w));
+    const after = (m[3] ?? "").split("_").filter((w) => w !== "" && !PLAIN.test(w));
+    // `MCP_GITHUB_TOKEN` is for GitHub also when the server is called github; `MCP_ACME_SERVER_TOKEN` is for the server.
+    if (after.length > 0 && !(after.every(isOwn) && /_(?:server|http|sse|transport|auth|bearer|proxy|gateway)_/.test(`${m[3]}_`))) return false;
+    return before.every((w) => isOwn(w) || (m[2] === "mcp" && !ELSEWHERE.test(w)));
+  };
+}
+
+/** What the server calls itself: its own name, and `DBMCP` where `DBMCP_HTTP_HOST=0.0.0.0` opens it. */
+function doorNames(s: ServerDecl): Set<string> {
+  const own = ownWords(s);
+  for (const w of [...own]) if (/^\w+mcp$/.test(w)) own.add(w.slice(0, -3));
+  const opens = listens(s).filter((l) => l.scope === "any").map((l) => l.setting);
+  for (const x of [...opens, ...s.settings.filter((y) => /_transport$/.test(y.key) && /^(?:http|sse|streamable[-_]?http)$/i.test(y.value ?? ""))]) {
+    if (x.origin === "env") for (const w of x.key.split("_").slice(0, 1)) own.add(w);
+  }
+  return own;
+}
 
 /** `ACME_AUTH_TOKEN=$(openssl rand -hex 32)`: nobody else gave out a token that is made up on the spot. An encryption key is another matter. */
 function isGenerated(x: Setting): boolean {
@@ -42,17 +87,19 @@ function isGenerated(x: Setting): boolean {
 }
 
 export function inboundAuth(s: ServerDecl): Setting | undefined {
+  const own = signIn(s);
   return s.settings.find((x) => {
     if (authSwitch(x) === "off") return false;
     if (authSwitch(x) === "on" || isGenerated(x)) return true;
     if (x.value !== undefined && /^(?:false|none|off|disabled|0)?$/i.test(x.value.trim())) return false;
-    return INBOUND.test(x.key) || INBOUND_ANY.test(x.key);
+    return own(x);
   });
 }
 
 /** Credentials the server uses towards other services. Whoever can call its tools borrows them. */
 export function outboundCredentials(s: ServerDecl): string[] {
-  return [...new Set(s.settings.filter((x) => x.origin === "env" && isSecretName(x.name) && !INBOUND.test(x.key) && !INBOUND_ANY.test(x.key) && !isGenerated(x)).map((x) => x.name))];
+  const own = signIn(s);
+  return [...new Set(s.settings.filter((x) => x.origin === "env" && isSecretName(x.name) && !own(x) && !isGenerated(x)).map((x) => x.name))];
 }
 
 /** A local program that only passes calls on to a remote server. */

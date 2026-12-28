@@ -187,3 +187,37 @@ test("a guide or configuration that names its own token, settings folder or a pa
   assert.deepEqual(read({ command: "notes", args: ["--dir", "/etc/notes-mcp/conf.d"] }), ["fs-sensitive:medium"]);
   assert.deepEqual(read({ command: "notes", env: { NOTES_ADMIN_PASSWORD: "choose9Rk2vQ8xLw" } }), ["secret-literal:high"]);
 });
+
+test("only a sign-in to this server counts as one, not a token for another service", () => {
+  const seen = (env: Record<string, string>, server: object = { command: "npx", args: ["-y", "acme-mcp"] }) => {
+    const s = server as { command: string; args: string[] };
+    return checks(auditFiles({ "mcp.json": { mcpServers: { tools: { ...s, args: [...s.args, "--transport", "http", "--host", "0.0.0.0"], env } } } })).filter((c) => /^(?:no-auth-exposed|bind-all):/.test(c));
+  };
+  const open = ["bind-all:high", "no-auth-exposed:high"];
+  const closed = ["bind-all:medium"];
+
+  for (const name of [
+    // Another service, whatever stands between its name and the token.
+    "DATADOG_HTTP_AUTH_TOKEN", "OTEL_HTTP_AUTH_TOKEN", "SENTRY_SSE_AUTH_TOKEN", "GITHUB_TRANSPORT_AUTH_TOKEN", "SOMEONE_HTTP_AUTH_SECRET", "SPLUNK_HTTP_BEARER_TOKEN",
+    "DATADOG_MCP_TOKEN", "MCP_GITHUB_TOKEN", "MCP_POSTHOG_PROJECT_TOKEN", "SLACK_MCP_XOXC_TOKEN", "MDB_MCP_API_CLIENT_SECRET",
+    // Tokens that were given out by somebody else.
+    "GITHUB_OAUTH_TOKEN", "GOOGLE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "PINATA_JWT",
+    "OS_AUTH_URL", "ACME_HTTP_PASSWORD"
+  ]) assert.deepEqual(seen({ [name]: "${VALUE}" }), open, name);
+
+  for (const name of [
+    "ACME_HTTP_AUTH_TOKEN", "ACME_SSE_BEARER_TOKEN", "ACME_TRANSPORT_AUTH_TOKEN", "HTTP_AUTH_TOKEN", "MCP_HTTP_AUTH_TOKEN", "MCP_AUTH_TOKEN", "MCP_SERVER_TOKEN",
+    "ACME_MCP_TOKEN", "ACME_MCP_API_KEY", "MCP_ACME_SERVER_TOKEN", "OTHERNAME_MCP_TOKEN",
+    "ACME_JWT_SECRET", "OAUTH_CLIENT_ID", "GITHUB_OAUTH_CLIENT_SECRET", "MCP_AUTH_URL", "AUTH_ISSUER_URL", "KEYCLOAK_URL", "SESSION_SECRET"
+  ]) assert.deepEqual(seen({ [name]: "${VALUE}" }), closed, name);
+
+  // The name in front is its own when it also opens the port.
+  const script = { command: "node", args: ["dist/index.js"] };
+  assert.deepEqual(seen({ NOTESD_HTTP_HOST: "0.0.0.0", NOTESD_HTTP_AUTH_TOKEN: "${VALUE}" }, script)[0], "bind-all:medium");
+  assert.deepEqual(seen({ NOTESD_HTTP_HOST: "https://notes.example", NOTESD_HTTP_AUTH_TOKEN: "${VALUE}" }, script), open);
+  // Signing in with Keycloak is not the same as working on it.
+  assert.deepEqual(seen({ KEYCLOAK_URL: "https://id.example" }, { command: "npx", args: ["-y", "keycloak-mcp"] }), open);
+  // What is lent to callers is named.
+  const lent = auditFiles({ "mcp.json": { mcpServers: { tools: { command: "acme-mcp", args: ["--transport", "http", "--host", "0.0.0.0"], env: { DATADOG_HTTP_AUTH_TOKEN: "${VALUE}" } } } } });
+  assert.match(lent.findings.find((f) => f.check === "no-auth-exposed")!.evidence, /DATADOG_HTTP_AUTH_TOKEN/);
+});
