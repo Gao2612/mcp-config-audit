@@ -76,6 +76,12 @@ test("kubernetes: servers with a sign-in, or only for the cluster, are not calle
   // `mcp` in the organization's name says nothing about the image, and a database next to the server is not one.
   assert.equal(auditFiles({ "all.yaml": yaml(pod({ image: "ghcr.io/mcp-team/web:1" })) }).summary.files, 0);
   assert.equal(auditFiles({ "all.yaml": yaml(pod({ image: "postgres:16", name: "db" })) }).summary.files, 0);
+  // It is still a database when it is called after the server.
+  const lb = service({ type: "LoadBalancer" });
+  for (const image of ["postgres:16", "docker.io/library/redis:7", "pgvector/pgvector:pg17"]) assert.deepEqual(at(pod({ image, name: "mcp-db" }), lb), [], image);
+  assert.deepEqual(at(pod({ image: "acme/postgres-mcp:1", name: "db" }), lb), OPEN);
+  assert.deepEqual(at(pod({ image: "redis:7", name: "mcp-db", command: ["redis-mcp-server"] }), lb), OPEN);
+  assert.deepEqual(at(pod({ image: "nginx:1", name: "mcp-proxy" }), lb), OPEN);
   // A sidecar's port is not the server's.
   const two = pod({ ports: [{ containerPort: 8000 }] });
   const spec = (two as { spec: { template: { spec: { containers: Json[] } } } }).spec.template.spec;

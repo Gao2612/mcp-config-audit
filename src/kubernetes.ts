@@ -25,6 +25,8 @@ export function kubeObjects(doc: TextDoc, roots: TNode[]): KubeObject[] {
 }
 
 const WORKLOAD = /^(?:Pod|Deployment|StatefulSet|DaemonSet|ReplicaSet|Job|CronJob)$/;
+/** Published images that are a database and nothing else. */
+const DATABASE = /^(?:postgres(?:ql)?|pgvector|timescaledb|mysql|mariadb|redis|valkey|memcached|mongo(?:db)?)(?::|$)/i;
 const MAX_SERVERS = 2000;
 /** Hostile files can put thousands of doors before every server, or thousands of settings into each. */
 const MAX_DOORS = 50;
@@ -76,9 +78,12 @@ function namesMcp(o: Named, container: TNode): boolean {
   const name = str(get(container, "name")) ?? "";
   // The image's own name, not the registry or the organization in front of it.
   const image = (str(get(container, "image")) ?? "").replace(/@.*$/, "").replace(/^.*\/(?=[^/]*$)/, "");
-  if (/mcp/i.test(image) || /mcp/i.test(name)) return true;
-  if (INFRASTRUCTURE.test(image) || INFRASTRUCTURE.test(name)) return false;
   const line = [...items(get(container, "command")), ...items(get(container, "args"))].map(str).join(" ");
+  // The database of an MCP server is often called `mcp-postgres`.
+  if (/mcp/i.test(image)) return true;
+  if (DATABASE.test(image) && !/mcp/i.test(line)) return false;
+  if (/mcp/i.test(name)) return true;
+  if (INFRASTRUCTURE.test(image) || INFRASTRUCTURE.test(name)) return false;
   return /(?:^|[^a-z])mcp|mcp(?:[^a-z]|$)/i.test(`${o.name} ${line}`) || items(get(container, "env")).some((e) => MCP_VARIABLE.test(str(get(e, "name")) ?? ""));
 }
 
