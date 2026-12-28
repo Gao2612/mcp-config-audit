@@ -266,6 +266,15 @@
     ]
   },
   {
+    "path": "should-flag/kubernetes-open",
+    "about": "Load balancer in front of a server without a sign-in, running as cluster-admin",
+    "expect": [
+      "no-auth-exposed:high",
+      "service-open:medium",
+      "cluster-admin:high"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -353,6 +362,11 @@
   {
     "path": "should-pass/bundle-pinned",
     "about": "A bundle that names one exact version",
+    "expect": []
+  },
+  {
+    "path": "should-pass/kubernetes-signed-in",
+    "about": "Token from a secret, only inside the cluster, with a read-only role",
     "expect": []
   }
 ]

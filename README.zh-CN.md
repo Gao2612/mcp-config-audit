@@ -18,6 +18,7 @@
 - **server 清单：** MCP 官方登记处的 `server.json`、扩展包的 `manifest.json`，以及打包好的 `.mcpb` / `.dxt`
 - **工具列表：** 保存下来的 `tools/list` 结果或 server card
 - **部署文件：** Compose（连同它 `include` 和 `extends` 的文件）、Dockerfile、`docker run` 参数、`smithery.yaml`，以及 MCP server 项目里 `package.json` 的脚本
+- **Kubernetes 部署文件：** 名字里带 MCP 的容器，连同同一文件夹里的 Service、Ingress、ConfigMap、Secret 和角色绑定
 - **环境变量文件：** MCP 项目里的 `.env`、`.env.example` 这类文件，以及 Compose、`docker run`、客户端或 npm 脚本启动 server 时读的那些
 - **安装说明：** `README`、`llms-install.md` 这类说明里让人照抄的客户端配置，`claude mcp add`、`docker run` 这类命令，以及手动启动 server 的命令，比如 `npx some-mcp --host 0.0.0.0`
 
@@ -26,8 +27,8 @@
 | 规则 | 要回答的问题 | 例子 |
 | :--- | :--- | :--- |
 | `CA-001` 鉴权缺失 | 连得上的人是不是都能调用工具？ | HTTP 端口敞开又没有 token、`REQUIRE_AUTH=false`、`DANGEROUSLY_OMIT_AUTH` |
-| `CA-002` 网络绑定过宽 | 本机用的服务，别的机器能不能连到？ | `--host 0.0.0.0`、`::`、`-p 8000:8000`、`--network host` |
-| `CA-003` 权限范围过大 | 给的权限是不是超出需要？ | `/` 或整个用户目录、Docker socket、`ALLOWED_COMMANDS=*`、`autoApprove: ["*"]` |
+| `CA-002` 网络绑定过宽 | 本机用的服务，别的机器能不能连到？ | `--host 0.0.0.0`、`::`、`-p 8000:8000`、`--network host`、Kubernetes 的 LoadBalancer |
+| `CA-003` 权限范围过大 | 给的权限是不是超出需要？ | `/` 或整个用户目录、Docker socket、`cluster-admin`、`ALLOWED_COMMANDS=*`、`autoApprove: ["*"]` |
 | `CA-004` 可注入的工具描述 | 给模型看的文字是不是在操纵模型？ | “忽略之前的指令”、“不要告诉用户”、隐形字符、形近字母、base64 |
 | `CA-005` 危险默认值 | 有没有关掉保护，或把密钥写进文件？ | 变量、请求头和网址里的明文密钥、`CORS *`、关掉 CSRF 或证书校验、默认开遥测 |
 | `CA-006` 过度能力声明 | 要的能力，说明里解释得了吗？ | 删除工具标成只读、天气 server 带 shell 工具、启动命令会下载代码、开远程 shell 或往外传文件 |
@@ -84,7 +85,8 @@ npm run self-test
 - **看不到代码里的鉴权。** “没有配置鉴权”只表示配置里没写，下结论前请再看一下 server 本身。
 - **不联网。** server 实际发出的工具描述可能和文件里的不一样，可以把它的 `tools/list` 结果存下来一起审计。
 - **认的是说法，不是意思。** `CA-004` 认识中英文的常见说法，“忽略之前的指令”另外还认八种语言，换一种新说法就可能漏掉。
-- **还不读：** Kubernetes 和 Helm 文件。说明里的启动命令，只有程序、包或模块名里带 MCP，或在 MCP 项目里启动脚本时才会读。
+- **还不读：** Helm chart 和其他带 `{{ }}` 的模板。Kustomize 的 overlay 不会合并，网络策略和网关自己的登录策略也不算在内。
+- **只认名字里带 MCP 的：** Kubernetes 容器的镜像、名字、命令或变量里带 MCP，才算 server。说明里的启动命令，只有程序、包或模块名里带 MCP，或在 MCP 项目里启动脚本时才会读。
 - **会跳过：** 装好或构建出来的代码，比如 `node_modules`、`vendor`、`dist`、`build`。要查的话，直接把命令指向那个文件夹。
 - **单独一个环境变量文件看不出 server 怎么启动，** 所以除了密钥，最高只算 medium。在 Git 仓库里，`.env` 已被忽略时，密钥放在里面是对的，不会报；没有 `.git` 的目录是别处拷来的，照样会报。
 - 有已知漏洞的版本，以及安装包以外没锁版本的包，留给其他工具查。

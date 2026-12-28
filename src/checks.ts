@@ -85,6 +85,14 @@ export const CHECKS = {
     falsePositive: "Intended for a server that other machines are supposed to use.",
     remediation: "Publish on loopback, for example 127.0.0.1:8000:8000, and put a proxy in front for remote use."
   },
+  "service-open": {
+    rule: "CA-002",
+    title: "Server can be reached from outside the cluster",
+    cwe: "CWE-1327",
+    why: "A load balancer, node port or ingress makes the server available to everyone who can reach the cluster's addresses.",
+    falsePositive: "Intended for a server that others are supposed to use.",
+    remediation: "Use a ClusterIP service, limit loadBalancerSourceRanges, or put a proxy that signs people in in front of it."
+  },
   "bind-all-container": {
     rule: "CA-002",
     title: "Server listens on every interface inside its container",
@@ -140,6 +148,14 @@ export const CHECKS = {
     why: "The option gives the container most of the host's privileges.",
     falsePositive: "Some hardware access needs it; a narrower capability usually does the job.",
     remediation: "Remove the option and grant the one device or capability that is needed."
+  },
+  "cluster-admin": {
+    rule: "CA-003",
+    title: "Server has every right in the Kubernetes cluster",
+    cwe: "CWE-250",
+    why: "One wrong or injected tool call can read every secret and change or delete every workload.",
+    falsePositive: "A test cluster that is thrown away.",
+    remediation: "Bind a role with the few resources and verbs that the tools need, read-only where possible."
   },
   "runs-as-root": {
     rule: "CA-003",

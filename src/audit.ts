@@ -6,6 +6,7 @@ import { readBundleManifest } from "./bundle.js";
 import { examples, isGuide } from "./docs.js";
 import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer } from "./extract.js";
+import { extractKubernetes, type KubeObject, kubeObjects } from "./kubernetes.js";
 import { evaluate } from "./rules.js";
 import { shellServers } from "./shell.js";
 import { parseToml } from "./toml.js";
@@ -30,6 +31,7 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", "targ
 const SKIP_JSON = /^(?:package-lock|npm-shrinkwrap|tsconfig[\w.-]*|composer\.lock|renovate|\.eslintrc|\.prettierrc|turbo|lerna|angular|nx)\.json$|\.tsbuildinfo$/i;
 /** A file without any of these words cannot hold what the extractors look for. */
 const JSON_HINT = /mcpServers|mcp_servers|context_servers|modelcontextprotocol|manifest_version|dxt_version|inputSchema|input_schema|readOnlyHint|"mcp"|"servers"|registryType|registry_type|serverInfo|protocolVersion|chat\.tools\.|enableAllProjectMcpServers|bypassPermissions|mcp__/;
+const KUBE_HINT = /^kind:[ \t]*["']?[A-Z]/m;
 const YAML_HINT = /mcpServers|mcp_servers|context_servers|^extensions:\s*$/m;
 /** Words that settle it, for files too large to read in full. */
 const STRONG_HINT = /mcpServers|mcp_servers|context_servers|modelcontextprotocol|"mcp_config"|enableAllProjectMcpServers/;
@@ -69,6 +71,7 @@ export function audit(options: AuditOptions): AuditResult {
       if (matters) unread.push({ file: toRelative(base, from), reason: `it takes settings from ${ref.file.slice(0, 200)}, which ${problem}` });
     } else queue.push({ file, compose: true, service: ref.service });
   };
+  const manifests: Manifests = new Map();
   const settings = new EnvIndex(base, options.exclude ?? []);
   const take = (file: string, read: (rel: string) => ServerDecl[]): void => {
     const rel = toRelative(base, file);
@@ -87,9 +90,14 @@ export function audit(options: AuditOptions): AuditResult {
     }
     if (found.length === 0) return;
     append(servers, found);
-    audited.push({ file: found[0].loc.file, kinds: [...new Set(found.map((s) => s.kind))], servers: [...new Set(found.map((s) => s.name))] });
+    for (const file of new Set(found.map((s) => s.loc.file))) {
+      const here = found.filter((s) => s.loc.file === file);
+      audited.push({ file, kinds: [...new Set(here.map((s) => s.kind))], servers: [...new Set(here.map((s) => s.name))] });
+    }
   };
-  for (const job of queue) take(job.file, (rel) => readFile(job, rel, single, projects, unread, refer));
+  for (const job of queue) take(job.file, (rel) => readFile(job, rel, single, projects, unread, refer, manifests));
+  // Manifests of one folder are applied together.
+  for (const [dir, objects] of manifests) take(dir, () => extractKubernetes(objects));
   // What a server above was started with was looked at there, with the rest of what it is started with.
   for (const file of envFiles) if (!settings.used.has(file)) take(file, (rel) => readEnvFile(file, rel, single || projects.isMcp(path.dirname(file)), settings, unread));
 
@@ -194,6 +202,8 @@ interface Job {
   /** Only the service another file extends. */
   service?: string | undefined;
 }
+/** Kubernetes objects by folder. */
+type Manifests = Map<string, KubeObject[]>;
 type Refer = (from: string, ref: ComposeRef, matters: boolean) => void;
 
 function isFile(file: string): boolean {
@@ -336,7 +346,7 @@ function isCandidate(name: string): boolean {
   return (/\.(?:json|jsonc|json5)$/i.test(name) && !SKIP_JSON.test(name)) || /\.ya?ml$/i.test(name) || /\.toml$/i.test(name) || isDockerfile(name) || /\.(?:mcpb|dxt)$/i.test(name) || isGuide(name) || isEnvFile(name);
 }
 
-function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[], refer: Refer): ServerDecl[] {
+function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[], refer: Refer, manifests: Manifests): ServerDecl[] {
   const file = job.file;
   const name = path.basename(file);
   if (/\.(?:mcpb|dxt)$/i.test(name)) return readBundle(file, rel, unread);
@@ -372,8 +382,15 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
   }
   if (/\.ya?ml$/i.test(name) || job.compose) {
     const compose = job.compose || isComposeFile(name);
-    if (!compose && !/^smithery\.ya?ml$/i.test(name) && !hints(YAML_HINT, text)) return [];
+    // A template is no YAML until Helm has filled it in.
+    const kube = !compose && KUBE_HINT.test(text) && /^apiVersion:/m.test(text) && !text.replace(/^[ \t]*#.*$/gm, "").includes("{{");
+    if (!compose && !kube && !/^smithery\.ya?ml$/i.test(name) && !hints(YAML_HINT, text)) return [];
     const parsed = parseYaml(rel, text);
+    if (kube) {
+      const objects = kubeObjects(parsed.doc, parsed.roots);
+      const dir = path.dirname(file);
+      if (objects.length > 0) append((manifests.get(dir) ?? manifests.set(dir, []).get(dir)) as KubeObject[], objects);
+    }
     const found = parsed.roots.flatMap((r) => {
       if (!compose && !(single && props(r).some((p) => p.key === "services"))) return extractServers(parsed.doc, r, name);
       const inProject = single || projects.isMcp(path.dirname(file));
@@ -381,7 +398,7 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
       for (const ref of composeRefs(r, servers)) refer(file, ref, servers.length > 0 || inProject || /mcp/i.test(text));
       return [...servers, ...(job.compose ? [] : extractServers(parsed.doc, r, name))];
     });
-    return finish(parsed, rel, found, compose ? /mcp/i.test(text) : found.length > 0 || /mcp|smithery/i.test(name), unread);
+    return finish(parsed, rel, found, compose || kube ? /mcp/i.test(text) : found.length > 0 || /mcp|smithery/i.test(name), unread);
   }
   if (!single && !hints(JSON_HINT, text) && !MCP_NAME.test(name) && name !== "package.json") return [];
   const parsed = parseJson(rel, text);

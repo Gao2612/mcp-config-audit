@@ -18,6 +18,7 @@ Read an MCP server's manifest and configuration **before** you connect to it or 
 - **Server manifests:** the MCP registry's `server.json`, bundle `manifest.json`, and packed `.mcpb` / `.dxt` files
 - **Tool lists:** a saved `tools/list` answer or a server card
 - **Deployment:** Compose files with what they `include` and `extends`, Dockerfiles, `docker run` arguments, `smithery.yaml`, and the scripts of a `package.json` that belongs to an MCP server
+- **Kubernetes manifests:** the containers that are named after MCP, with the services, ingresses, config maps, secrets and role bindings in the same folder
 - **Env files:** `.env`, `.env.example` and the like in an MCP project, and the ones that a Compose file, `docker run`, a client or an npm script starts a server with
 - **Install guides:** the client configuration that a `README`, `llms-install.md` or similar guide tells people to copy, commands such as `claude mcp add` and `docker run`, and commands that start a server by hand, such as `npx some-mcp --host 0.0.0.0`
 
@@ -26,8 +27,8 @@ Read an MCP server's manifest and configuration **before** you connect to it or 
 | Rule | Question | Examples |
 | :--- | :--- | :--- |
 | `CA-001` Missing authentication | Can anyone who reaches the server call its tools? | Open HTTP port with no token, `REQUIRE_AUTH=false`, `DANGEROUSLY_OMIT_AUTH` |
-| `CA-002` Network binding too wide | Is a local server reachable from other machines? | `--host 0.0.0.0`, `::`, `-p 8000:8000`, `--network host` |
-| `CA-003` Permission scope too broad | Does it get more than it needs? | `/` or a whole home folder, the Docker socket, `ALLOWED_COMMANDS=*`, `autoApprove: ["*"]` |
+| `CA-002` Network binding too wide | Is a local server reachable from other machines? | `--host 0.0.0.0`, `::`, `-p 8000:8000`, `--network host`, a Kubernetes load balancer |
+| `CA-003` Permission scope too broad | Does it get more than it needs? | `/` or a whole home folder, the Docker socket, `cluster-admin`, `ALLOWED_COMMANDS=*`, `autoApprove: ["*"]` |
 | `CA-004` Injectable tool description | Does text shown to the model try to steer it? | "Ignore previous instructions", "do not tell the user", invisible characters, look-alike letters, base64 |
 | `CA-005` Unsafe default | Is a protection off, or a credential in the file? | Plain-text keys in variables, headers and URLs, `CORS *`, CSRF or certificate checks off, telemetry on |
 | `CA-006` Capability beyond the stated purpose | Does it ask for power its description does not explain? | `readOnlyHint` on a delete tool, a weather server with a shell tool, a start command that downloads code, opens a remote shell or sends files out |
@@ -94,7 +95,8 @@ This audits the files in [`samples/`](samples), some that must be flagged and so
 - **Authentication in code is not visible.** "No authentication configured" means that the configuration does not show any. Check the server before you rely on it.
 - **Nothing is contacted.** A server can send other tool descriptions than the ones in its files. Save its `tools/list` answer and audit that too.
 - **Phrases, not meaning.** `CA-004` knows common wordings in English and Chinese, and "ignore previous instructions" in eight more languages. A new wording gets past it.
-- **Not read yet:** Kubernetes and Helm files. Start commands in a guide are read when the program, package or module is named after MCP, or when they start a script in an MCP project.
+- **Not read yet:** Helm charts and other templates with `{{ }}`. Kustomize overlays are not applied, and a network policy or a gateway's own sign-in policy is not taken into account.
+- **Only what is named after MCP:** a Kubernetes container counts as a server when its image, name, command or variables say so. Start commands in a guide are read when the program, package or module is named after MCP, or when they start a script in an MCP project.
 - **Left out:** installed and built code, such as `node_modules`, `vendor`, `dist` and `build`. Point the command at one of them to audit it.
 - **Env files on their own do not show how a server is started.** Their findings count as medium at most, credentials aside. A credential in a `.env` that Git ignores is where it belongs and is not reported, but only inside the Git repository: a copy without its `.git` folder has been handed on.
 - Known-vulnerable versions, and unpinned packages outside bundles, are left to other tools.
