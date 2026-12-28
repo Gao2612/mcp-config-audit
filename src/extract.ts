@@ -1,4 +1,5 @@
 import { isUnconfined, readContainerRun, readDockerfile, readPort, readVolume, splitCommand, unwrapShell } from "./container.js";
+import { openDoors } from "./facts.js";
 import { isSecretName } from "./secrets.js";
 import { applyShellDefaults, makeSetting, normalizeKey, settingsFromArgs } from "./settings.js";
 import { append } from "./append.js";
@@ -27,6 +28,7 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     publishes: [],
     mounts: [],
     isolationOff: [],
+    openStores: [],
     clusterAdmin: undefined,
     elevated: undefined,
     hostNetwork: undefined,
@@ -668,6 +670,8 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean,
     s.dev = /(?:^|[-_.])(?:dev|test|local|inspector|debug)(?:$|[-_.])/i.test(p.key) || /(?:dev|test|override|local)/i.test(doc.file.replace(/^.*\//, "").replace(/^docker-compose/, ""));
     out.push(s);
   }
+  // Told once, with the first server.
+  if (!wanted && out.length > 0) for (const p of services) if (!chosen.has(p)) append(out[0].openStores, openStore(doc, p.key, layers(byName, p)));
   return out;
 }
 
@@ -691,6 +695,34 @@ function publishes(doc: TextDoc, ports: TNode[]): Publish[] {
     const address = get(port, "host_ip");
     return [{ address: address && plain(address), spec: `${address && str(address) !== undefined ? `${plain(address) as string}:` : ""}${str(get(port, "published")) ?? "?"}${target === undefined ? "" : `:${target}`}`, loc }];
   });
+}
+
+/** Whether a published image lets everyone in, going by its settings and its command. */
+const STORES: [image: RegExp, open: (env: Map<string, string>, command: string) => boolean][] = [
+  [/^(?:redis|valkey|redis-stack(?:-server)?|keydb|dragonfly)$/, (env, command) => !/requirepass|aclfile|\.conf\b/i.test(`${command} ${env.get("REDIS_ARGS") ?? ""}`) && ![...env].some(([k, v]) => /PASSWORD/i.test(k) && !/EMPTY/i.test(k) && v !== "")],
+  [/^memcached$/, () => true],
+  [/^mongo(?:db)?$/, (env, command) => !/--auth\b|--keyFile|\.conf\b/i.test(command) && ![...env.keys()].some((k) => /ROOT_USERNAME|ROOT_PASSWORD/i.test(k))],
+  [/^(?:postgres(?:ql)?|pgvector|timescaledb)$/, (env) => env.get("POSTGRES_HOST_AUTH_METHOD") === "trust"],
+  [/^qdrant$/, (env) => !env.has("QDRANT__SERVICE__API_KEY") && !env.has("QDRANT__SERVICE__JWT_RBAC")],
+  [/^elasticsearch$/, (env) => env.get("xpack.security.enabled") === "false"],
+  [/^opensearch$/, (env) => env.get("DISABLE_SECURITY_PLUGIN") === "true" || env.get("plugins.security.disabled") === "true"],
+  [/^neo4j$/, (env) => env.get("NEO4J_AUTH") === "none"],
+  [/^weaviate$/, (env) => env.get("AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED") === "true"]
+];
+
+function openStore(doc: TextDoc, name: string, stack: TNode[]): Arg[] {
+  const last = (key: string): TNode | undefined => stack.map((x) => get(x, key)).filter((x) => x !== undefined).at(-1);
+  const every = (key: string): TNode[] => stack.flatMap((x) => get(x, key) ?? []);
+  const image = applyShellDefaults(str(last("image")) ?? "").replace(/@.*$/, "").replace(/^.*\/(?=[^/]*$)/, "").replace(/:.*$/, "").toLowerCase();
+  const store = STORES.find(([re]) => re.test(image));
+  // An env file may hold the password.
+  if (!store || every("env_file").length > 0) return [];
+  const env = new Map(every("environment").flatMap((x) => toSettings(doc, x, "env")).map((x) => [x.name, x.value ?? ""]));
+  const command = [last("entrypoint"), last("command")].flatMap((x) => toArgs(doc, x)).map((x) => x.value).join(" ");
+  if (!store[1](env, command)) return [];
+  const network = last("network_mode");
+  if (network && plain(network) === "host") return [{ value: `${name} (${image}) on the host network`, loc: locOf(doc, network) }];
+  return openDoors(publishes(doc, every("ports"))).slice(0, 1).map((p) => ({ value: `${name} (${image}) on port ${p.spec}`, loc: p.loc }));
 }
 
 // ------------------------------------------------------- Dockerfile, npm scripts

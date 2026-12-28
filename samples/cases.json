@@ -292,6 +292,13 @@
     ]
   },
   {
+    "path": "should-flag/compose-open-store",
+    "about": "A Redis without a password on every interface next to the server; the database with one is left alone",
+    "expect": [
+      "store-open:medium"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -308,7 +315,7 @@
   },
   {
     "path": "should-pass/compose-loopback",
-    "about": "Published on loopback only, with a key; other services are ignored",
+    "about": "Published on loopback only, with a key; so is the Redis next to it",
     "expect": []
   },
   {

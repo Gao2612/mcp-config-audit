@@ -88,3 +88,43 @@ test("compose: hostile variables are read in one pass", () => {
   auditFiles({ "compose.yml": compose({ environment: Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`K${i}`, `\${V${i}}`])) }), ".env": Array.from({ length: 50_000 }, (_, i) => `V${i}=/${i}`).join("\n") });
   assert.ok(Date.now() - start < 20_000, `${Date.now() - start} ms`);
 });
+
+test("compose: a database that anyone can reach is named", () => {
+  const near = { ports: ["127.0.0.1:8000:8000"], environment: { MCP_AUTH_TOKEN: "${T}" } };
+  const with_ = (store: object, name = "store") => checks(run(near, undefined, { [name]: store })).filter((x) => x.startsWith("store-") || x.startsWith("publish"));
+  const FOUND = ["store-open:medium"];
+  for (const store of [
+    { image: "redis:7-alpine", ports: ["6379:6379"] },
+    { image: "redis", ports: ["${REDIS_PORT:-6379}:6379"], command: "redis-server --save 60 1 --loglevel warning" },
+    { image: "docker.io/valkey/valkey:8", ports: ["0.0.0.0:6379:6379"] },
+    { image: "mongo:7", ports: ["27017:27017"] },
+    { image: "memcached:1", ports: ["11211:11211"] },
+    { image: "postgres:16", ports: ["5432:5432"], environment: { POSTGRES_HOST_AUTH_METHOD: "trust" } },
+    { image: "qdrant/qdrant", ports: ["6333:6333"] },
+    { image: "docker.elastic.co/elasticsearch/elasticsearch:8.1.0", ports: ["9200:9200"], environment: ["xpack.security.enabled=false"] },
+    { image: "neo4j:5", ports: ["7687:7687"], environment: ["NEO4J_AUTH=none"] },
+    { image: "redis:7", network_mode: "host" }
+  ]) assert.deepEqual(with_(store), FOUND, JSON.stringify(store));
+  for (const store of [
+    { image: "redis:7" },
+    { image: "redis:7", expose: ["6379"] },
+    { image: "redis:7", ports: ["127.0.0.1:6379:6379"] },
+    { image: "redis:7", ports: ["6379:6379"], command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}"] },
+    { image: "redis:7", ports: ["6379:6379"], command: "sh -c 'redis-server --requirepass $$REDIS_PASSWORD'" },
+    // What is in the file is not known.
+    { image: "redis:7", ports: ["6379:6379"], command: "redis-server /usr/local/etc/redis/redis.conf" },
+    { image: "redis:7", ports: ["6379:6379"], env_file: "redis.env" },
+    { image: "bitnami/redis:7", ports: ["6379:6379"], environment: ["REDIS_PASSWORD=${P}"] },
+    { image: "mongo:7", ports: ["27017:27017"], environment: { MONGO_INITDB_ROOT_USERNAME: "root", MONGO_INITDB_ROOT_PASSWORD: "${P}" } },
+    { image: "postgres:16", ports: ["5432:5432"], environment: { POSTGRES_PASSWORD: "${P}" } },
+    { image: "qdrant/qdrant", ports: ["6333:6333"], environment: { QDRANT__SERVICE__API_KEY: "${K}" } },
+    { image: "docker.elastic.co/elasticsearch/elasticsearch:8.1.0", ports: ["9200:9200"] },
+    { image: "neo4j:5", ports: ["7687:7687"], environment: ["NEO4J_AUTH=neo4j/${P}"] },
+    { image: "acme/redis-exporter:1", ports: ["9121:9121"] },
+    { image: "nginx:1", ports: ["80:80"] }
+  ]) assert.deepEqual(with_(store), [], JSON.stringify(store));
+  // Without an MCP server in the file it is not about MCP.
+  assert.equal(auditFiles({ "compose.yml": { services: { web: { image: "acme/web" }, redis: { image: "redis:7", ports: ["6379:6379"] } } } }).summary.files, 0);
+  const r = run(near, "P=0.0.0.0\n", { cache: { image: "redis:7", ports: ["${P:-127.0.0.1}:6379:6379"] } });
+  assert.deepEqual(r.findings.filter((f) => f.check === "store-open").map((f) => [f.server, f.evidence]), [["notes-mcp", "cache (redis) on port 0.0.0.0:6379:6379 (P set in .env)"]]);
+});

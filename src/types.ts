@@ -132,6 +132,8 @@ export interface ServerDecl {
   /** Container options that remove isolation, such as `--privileged`. */
   isolationOff: Arg[];
   hostNetwork: Loc | undefined;
+  /** Databases started next to it that anyone can reach without a password. */
+  openStores: Arg[];
   /** The Kubernetes account it runs as may do everything in the cluster. */
   clusterAdmin: Arg | undefined;
   /** The server runs in a container, so its listen address is the container's. */

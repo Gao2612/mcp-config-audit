@@ -85,6 +85,14 @@ export const CHECKS = {
     falsePositive: "Intended for a server that other machines are supposed to use.",
     remediation: "Publish on loopback, for example 127.0.0.1:8000:8000, and put a proxy in front for remote use."
   },
+  "store-open": {
+    rule: "CA-002",
+    title: "Database next to the server is open to the network without a password",
+    cwe: "CWE-306",
+    why: "Anyone who reaches the port can read and change what the server keeps there, and some databases also let them write files or run code.",
+    falsePositive: "A throwaway setup on a machine that nobody else can reach.",
+    remediation: "Leave the port out, because services of one file reach each other without it, or publish it on 127.0.0.1. Set a password as well."
+  },
   "service-open": {
     rule: "CA-002",
     title: "Server can be reached from outside the cluster",

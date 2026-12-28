@@ -140,6 +140,7 @@ function binding(s: ServerDecl, add: Add): void {
     else if (reach.scope === "container") add("bind-all-container", "low", "medium", l.setting.loc, evidence);
   }
   if (!s.hostNetwork) for (const p of openPublishes(s)) add(s.kind === "kubernetes" ? "service-open" : "publish-all", shown ? "low" : "medium", "high", p.loc, p.spec);
+  for (const o of s.openStores) add("store-open", "medium", "medium", o.loc, o.value);
   if (s.hostNetwork) add("host-network", "medium", "high", s.hostNetwork, "host network");
 }
 
