@@ -1,0 +1,11 @@
+image:
+  repository: registry.example/acme/notes
+  tag: ""
+auth:
+  enabled: false
+  secretName: ""
+securityContext:
+  privileged: true
+service:
+  type: LoadBalancer
+  port: 80

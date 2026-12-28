@@ -7,6 +7,7 @@ import { examples, isGuide } from "./docs.js";
 import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer } from "./extract.js";
 import { extractKubernetes, type KubeObject, kubeObjects } from "./kubernetes.js";
+import { chartObjects, chartOf, outerCharts, type Reader } from "./helm.js";
 import { evaluate } from "./rules.js";
 import { shellServers } from "./shell.js";
 import { parseToml } from "./toml.js";
@@ -72,6 +73,7 @@ export function audit(options: AuditOptions): AuditResult {
     } else queue.push({ file, compose: true, service: ref.service });
   };
   const manifests: Manifests = new Map();
+  const charts = new Set(files.filter((file) => path.basename(file) === "Chart.yaml").map((file) => path.dirname(file)));
   const settings = new EnvIndex(base, options.exclude ?? []);
   const take = (file: string, read: (rel: string) => ServerDecl[]): void => {
     const rel = toRelative(base, file);
@@ -95,9 +97,11 @@ export function audit(options: AuditOptions): AuditResult {
       audited.push({ file, kinds: [...new Set(here.map((s) => s.kind))], servers: [...new Set(here.map((s) => s.name))] });
     }
   };
-  for (const job of queue) take(job.file, (rel) => readFile(job, rel, single, projects, unread, refer, manifests));
+  for (const job of queue) take(job.file, (rel) => readFile(job, rel, single, projects, unread, refer, manifests, charts));
   // Manifests of one folder are applied together.
   for (const [dir, objects] of manifests) take(dir, () => extractKubernetes(objects));
+  const reader = chartReader(base, options.exclude ?? []);
+  for (const dir of outerCharts(charts)) take(dir, () => extractKubernetes(chartObjects(dir, reader, unread)));
   // What a server above was started with was looked at there, with the rest of what it is started with.
   for (const file of envFiles) if (!settings.used.has(file)) take(file, (rel) => readEnvFile(file, rel, single || projects.isMcp(path.dirname(file)), settings, unread));
 
@@ -212,6 +216,29 @@ function isFile(file: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Files of a chart, within the same limits as all others. */
+function chartReader(base: string, exclude: string[]): Reader {
+  const allowed = (file: string): boolean => !excluded(toRelative(base, file), exclude) && !outside(base, file);
+  return {
+    relative: (file) => toRelative(base, file),
+    excluded: (file) => excluded(toRelative(base, file), exclude),
+    text: (file) => {
+      try {
+        return isFile(file) && allowed(file) && fs.statSync(file).size <= MAX_BYTES ? fs.readFileSync(file, "utf8").replace(/^\ufeff/, "") : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    list: (dir) => {
+      try {
+        return allowed(dir) ? fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)) : [];
+      } catch {
+        return [];
+      }
+    }
+  };
 }
 
 /** Says so when a path, with its links resolved, leaves the audited folder. */
@@ -346,7 +373,7 @@ function isCandidate(name: string): boolean {
   return (/\.(?:json|jsonc|json5)$/i.test(name) && !SKIP_JSON.test(name)) || /\.ya?ml$/i.test(name) || /\.toml$/i.test(name) || isDockerfile(name) || /\.(?:mcpb|dxt)$/i.test(name) || isGuide(name) || isEnvFile(name);
 }
 
-function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[], refer: Refer, manifests: Manifests): ServerDecl[] {
+function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[], refer: Refer, manifests: Manifests, charts: Set<string>): ServerDecl[] {
   const file = job.file;
   const name = path.basename(file);
   if (/\.(?:mcpb|dxt)$/i.test(name)) return readBundle(file, rel, unread);
@@ -382,8 +409,8 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
   }
   if (/\.ya?ml$/i.test(name) || job.compose) {
     const compose = job.compose || isComposeFile(name);
-    // A template is no YAML until Helm has filled it in.
-    const kube = !compose && KUBE_HINT.test(text) && /^apiVersion:/m.test(text) && !text.replace(/^[ \t]*#.*$/gm, "").includes("{{");
+    // A template is no YAML until it is filled in, and a chart's templates are read together with its values.
+    const kube = !compose && !chartOf(file, charts) && KUBE_HINT.test(text) && /^apiVersion:/m.test(text) && !text.replace(/^[ \t]*#.*$/gm, "").includes("{{");
     if (!compose && !kube && !/^smithery\.ya?ml$/i.test(name) && !hints(YAML_HINT, text)) return [];
     const parsed = parseYaml(rel, text);
     if (kube) {

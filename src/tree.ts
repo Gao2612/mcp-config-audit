@@ -26,6 +26,10 @@ export interface TextDoc {
   origin?: Origin | undefined;
   text: string;
   lineStarts: number[];
+  /** The template that the text was made from. Positions are given in there. */
+  source?: { doc: TextDoc; at: (offset: number) => number };
+  /** Offsets where the template leaves something out that is not known here. */
+  gaps?: number[];
 }
 
 export interface ParsedDoc {
@@ -45,6 +49,7 @@ export function makeDoc(file: string, text: string, origin?: Origin): TextDoc {
 }
 
 export function locAt(doc: TextDoc, offset: number, path: string): Loc {
+  if (doc.source) return locAt(doc.source.doc, doc.source.at(offset), path);
   let lo = 0;
   let hi = doc.lineStarts.length - 1;
   while (lo < hi) {

@@ -275,6 +275,15 @@
     ]
   },
   {
+    "path": "should-flag/helm-open",
+    "about": "Chart that by default opens a load balancer, without a sign-in and with privileged mode",
+    "expect": [
+      "no-auth-exposed:high",
+      "service-open:medium",
+      "isolation-off:high"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -367,6 +376,11 @@
   {
     "path": "should-pass/kubernetes-signed-in",
     "about": "Token from a secret, only inside the cluster, with a read-only role",
+    "expect": []
+  },
+  {
+    "path": "should-pass/helm-signed-in",
+    "about": "The same chart with a token by default, only inside the cluster",
     "expect": []
   }
 ]
