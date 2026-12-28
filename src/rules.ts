@@ -242,7 +242,9 @@ function folders(s: ServerDecl, add: Add): void {
   if (s.container) return;
   for (const x of s.settings) {
     if (x.origin === "header" || x.value === undefined || !PATH_KEY.test(x.key)) continue;
-    for (const part of pathList(x.value)) judge(part, false, x.loc, `${x.name} ${part}`);
+    // `--config-dir /etc/acme-mcp` is where its own settings are.
+    const own = /(?:^|_)conf(?:ig)?_/.test(x.key);
+    for (const part of pathList(x.value)) if (!own || pathKind(part) !== "sensitive" || !/^\/etc\/[^/]*mcp[^/]*(?:\/|$)/.test(resolvePath(part))) judge(part, false, x.loc, `${x.name} ${part}`);
   }
   if (FILE_SERVER.test(`${s.name} ${s.command ?? ""} ${s.args.map((a) => a.value).join(" ")}`)) for (const a of positionals(s.args)) judge(a.value, false, a.loc, a.value);
 }

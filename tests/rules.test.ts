@@ -170,3 +170,20 @@ test("CA-006: moving the mouse is not moving a file", () => {
   assert.deepEqual(tool("archive", "Move the file to the archive."), ["readonly-mismatch:medium"]);
   assert.deepEqual(tool("archive", "Moves the cursors table to the archive."), ["readonly-mismatch:medium"]);
 });
+
+test("a guide or configuration that names its own token, settings folder or a password to pick is fine", () => {
+  const read = (server: object) => checks(auditFiles(mcp(server)));
+  const http = { command: "notes", args: ["--transport", "http", "--host", "0.0.0.0"] };
+  for (const name of ["NOTES_HTTP_AUTH_TOKEN", "NOTES_SSE_BEARER_TOKEN"]) assert.deepEqual(read({ ...http, env: { [name]: "${TOKEN}" } }), ["bind-all:medium"], name);
+  const added = (env: string) => checks(auditFiles({ "README.md": `\`\`\`sh\nclaude mcp add notes -e ${env} -- notes --transport http --host 0.0.0.0\n\`\`\`\n` }));
+  assert.ok(!added("CLAW_AUTH_TOKEN=$(openssl rand -hex 32)").some((c) => c.startsWith("no-auth-exposed")));
+  assert.deepEqual(read({ command: "notes", args: ["--config-dir", "/etc/notes-mcp/conf.d"] }), []);
+  assert.deepEqual(read({ command: "notes", env: { NOTES_ADMIN_PASSWORD: "choose-a-strong-one" } }), []);
+
+  // Still reported: a token for somewhere else, an encryption key, other settings of the machine, a real password.
+  assert.ok(read({ ...http, env: { GITHUB_TOKEN: "${TOKEN}" } }).includes("no-auth-exposed:high"));
+  assert.ok(added("ENCRYPTION_KEY=$(openssl rand -hex 32)").includes("no-auth-exposed:medium"));
+  assert.deepEqual(read({ command: "notes", args: ["--config-dir", "/etc/ssh"] }), ["fs-sensitive:medium"]);
+  assert.deepEqual(read({ command: "notes", args: ["--dir", "/etc/notes-mcp/conf.d"] }), ["fs-sensitive:medium"]);
+  assert.deepEqual(read({ command: "notes", env: { NOTES_ADMIN_PASSWORD: "choose9Rk2vQ8xLw" } }), ["secret-literal:high"]);
+});
