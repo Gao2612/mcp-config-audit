@@ -226,7 +226,7 @@ test("helm: tests of the chart and the database next to it are not servers", () 
 
 test("helm: broken and hostile charts end in an answer, not in a crash", () => {
   const broken = (template: string) => auditFiles(chart({}, { "chart/templates/x.yaml": template }));
-  for (const t of ["{{", "{{ if }}", "{{ if .Values.a }}", "{{ end }}", "{{ else }}", "{{ (1 }}", "{{ define }}", "{{/* open", '{{ "a }}', "{{ | }}", "a: [{{ 1 }}", "{{ range $i := until 9 }}", '{{ tpl "{{" . }}']) {
+  for (const t of ["{{", "{{ if }}", "{{ if .Values.a }}", "{{ end }}", "{{ else }}", "{{ (1 }}", "{{ define }}", "{{/* open", '{{ "a }}', "{{ | }}", "kind: [{{ 1 }}", "{{ range $i := until 9 }}", '{{ tpl "{{" . }}']) {
     const r = broken(t);
     assert.equal(r.summary.grade, "N/A", t);
     assert.equal(r.unread[0].file, "chart/templates/x.yaml", t);
@@ -245,6 +245,17 @@ test("helm: broken and hostile charts end in an answer, not in a crash", () => {
     '{{ regexMatch "^(a+)+$" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!" }}{{ $s := repeat 6000000 "a" }}{{ nindent 200 (replace "a" "\\n" $s) }}'
   ]) assert.equal(broken(t).summary.grade, "N/A", t);
   assert.ok(Date.now() - start < 20_000, `${Date.now() - start} ms`);
+  // A string that is not closed, over a file of nearly the largest size, and a chart full of them.
+  const long = (unit: string, size = 1_900_000): string => `{{ ${unit.repeat(size / unit.length)} }}`;
+  const strings = ['"a\\', "'a\\", "`a ` `", '"a" ', "$ ", '"a\\\n'];
+  const all = Date.now();
+  for (const unit of strings) {
+    const r = broken(long(unit));
+    assert.equal(r.summary.grade, "N/A", unit);
+  }
+  auditFiles(chart({}, Object.fromEntries(strings.flatMap((unit, i) => [0, 1, 2, 3].map((n) => [`chart/templates/${i}-${n}.yaml`, long(unit)])))));
+  auditFiles(chart({}, Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`chart/templates/s${i}.yaml`, long(strings[i % 3], 60_000)]))));
+  assert.ok(Date.now() - all < 20_000, `${Date.now() - all} ms`);
   // Nothing outside the chart is read.
   assert.equal(printed('.Files.Get "../secret.txt"', {}, { "secret.txt": "hidden" }), "");
   assert.equal(printed('.Files.Get "note.txt"', {}, { "chart/note.txt": "shown" }), "shown");

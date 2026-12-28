@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { append } from "./append.js";
-import { type Dict, fromPlain, overlay, readTemplate, type Rendered, Templates, UNKNOWN, type Value } from "./gotemplate.js";
+import { type Dict, fromPlain, overlay, type Part, type Rendered, Templates, UNKNOWN, type Value } from "./gotemplate.js";
 import { type KubeObject, kubeObjects } from "./kubernetes.js";
 import { get, items, makeDoc, parseYaml, str, type TextDoc, type TNode } from "./tree.js";
 import type { SkippedFile } from "./types.js";
 
 const MAX_FILES = 2000;
 const MAX_CHARTS = 100;
+/** Text of all templates of a chart together. */
+const MAX_TEXT = 24 * 1024 * 1024;
 const WHOLE_LINE = new RegExp(`^([ \\t]*)${UNKNOWN}[ \\t]*$`, "gm");
 
 /** What reading a chart needs from the audit: the text of a file that may be read, and the names in a folder. */
@@ -45,7 +47,7 @@ export function outerCharts(charts: Set<string>): string[] {
 
 /** The Kubernetes objects that a chart makes with its default values. */
 export function chartObjects(dir: string, read: Reader, unread: SkippedFile[]): KubeObject[] {
-  const budget = { files: MAX_FILES, charts: MAX_CHARTS };
+  const budget = { files: MAX_FILES, charts: MAX_CHARTS, text: MAX_TEXT };
   const chart = load(dir, read, budget, 0);
   if (!chart || !mentionsMcp(chart, read)) return [];
   const report = (c: Chart): void => {
@@ -54,7 +56,7 @@ export function chartObjects(dir: string, read: Reader, unread: SkippedFile[]): 
   };
   report(chart);
   const engine = new Templates();
-  const files: { file: string; chart: Chart; data: Value; parts: ReturnType<typeof readTemplate> }[] = [];
+  const files: { file: string; chart: Chart; data: Value; parts: Part[] }[] = [];
   const failed = (file: string, e: unknown): void => {
     unread.push({ file: read.relative(file), reason: `the template could not be filled in: ${e instanceof Error ? e.message.split("\n")[0].replace(/[^\x20-\x7e]/g, "?").slice(0, 200) : "unknown error"}` });
   };
@@ -68,7 +70,7 @@ export function chartObjects(dir: string, read: Reader, unread: SkippedFile[]): 
     for (const part of c.parts) if (isOn(c.about, part, all)) plan(part, all.get(part.name), all.get("global"), `${base}/charts/`);
     for (const t of c.templates) {
       try {
-        const parts = readTemplate(t.text, engine.defined);
+        const parts = engine.read(t.text);
         const name = `${base}/templates/${path.relative(path.join(c.dir, "templates"), t.file).split(path.sep).join("/")}`;
         engine.defined.set(name, parts);
         if (!/^_|\.tpl$|\.txt$/i.test(path.basename(t.file))) files.push({ file: t.file, chart: c, data: root(c, all, base, name, read), parts });
@@ -90,6 +92,7 @@ export function chartObjects(dir: string, read: Reader, unread: SkippedFile[]): 
       });
       // A library chart that is not in the folder can also make the whole object.
       if (filled.text !== known && !/^kind:/m.test(known)) throw new Error("it uses a template that is not here");
+      if (!/\bkind\b/.test(known)) continue;
       const parsed = parseYaml(read.relative(f.file), known);
       if (parsed.error) throw new Error(parsed.error);
       const doc = placed(parsed.doc, filled, makeDoc(read.relative(f.file), text));
@@ -105,7 +108,7 @@ function asDict(v: Value): Dict {
   return v instanceof Map ? v : new Map();
 }
 
-function load(dir: string, read: Reader, budget: { files: number; charts: number }, depth: number): Chart | undefined {
+function load(dir: string, read: Reader, budget: { files: number; charts: number; text: number }, depth: number): Chart | undefined {
   if (--budget.charts < 0 || depth > 5) return undefined;
   const about = read.text(path.join(dir, "Chart.yaml"));
   if (about === undefined) return undefined;
@@ -123,7 +126,8 @@ function load(dir: string, read: Reader, budget: { files: number; charts: number
       if (e.isDirectory()) {
         if (level < 10) visit(file, level + 1);
       } else if (/\.(?:ya?ml|tpl)$/i.test(e.name) && !read.excluded(file)) {
-        const text = --budget.files >= 0 ? read.text(file) : undefined;
+        const text = --budget.files >= 0 && budget.text > 0 ? read.text(file) : undefined;
+        budget.text -= text?.length ?? 0;
         if (text !== undefined) templates.push({ file, text });
         else missed.push({ file, reason: "too large, too many, or could not be opened" });
       }

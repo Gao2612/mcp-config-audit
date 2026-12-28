@@ -35,7 +35,7 @@ interface Block {
   at: number;
 }
 
-type Part =
+export type Part =
   | { is: "text"; text: string; at: number }
   | { is: "print"; pipeline: Pipeline; at: number }
   | Block
@@ -59,6 +59,8 @@ export interface Rendered {
 const MAX_STEPS = 400_000;
 const MAX_CHARS = 8 * 1024 * 1024;
 const MAX_DEPTH = 60;
+/** In one action. */
+const MAX_TOKENS = 20_000;
 
 class TooMuch extends Error {
   constructor() {
@@ -121,6 +123,7 @@ function tokenize(code: string): Token[] {
     if (m[1] === undefined) {
       const is = m[2] !== undefined ? "string" : m[3] !== undefined ? "variable" : m[4] !== undefined ? "field" : m[5] !== undefined ? "number" : m[6] !== undefined ? "word" : "sign";
       out.push({ is, text: m[0], joined });
+      if (out.length > MAX_TOKENS) throw new TooMuch();
     }
     joined = m[1] === undefined;
   }
@@ -200,8 +203,24 @@ interface Open {
   hasElse: boolean;
 }
 
+/** Where the `}}` is that ends an action. One inside a string does not. Every character is looked at once. */
+function endOfAction(source: string, from: number): number {
+  for (let i = from; i < source.length; i++) {
+    const c = source[i];
+    if (c === "}" && source[i + 1] === "}") return i;
+    if (c !== '"' && c !== "'" && c !== "`") continue;
+    for (i++; i < source.length && source[i] !== c; i++) {
+      if (c === "`") continue;
+      if (source[i] === "\\") i++;
+      if (source[i] === "\n") throw new Error("a string is not closed");
+    }
+    if (i >= source.length) throw new Error("a string is not closed");
+  }
+  throw new Error("an action is not closed");
+}
+
 /** Splits a template file into its parts, and puts what it defines into `defined`. */
-export function readTemplate(source: string, defined: Map<string, Part[]>): Part[] {
+function readTemplate(source: string, defined: Map<string, Part[]>, step: () => void): Part[] {
   const file: Part[] = [];
   const stack: Open[] = [{ is: "file", parts: file, chained: false, hasElse: false }];
   let pos = 0;
@@ -214,6 +233,7 @@ export function readTemplate(source: string, defined: Map<string, Part[]>): Part
     if (to > from) stack[stack.length - 1].parts.push({ is: "text", text: source.slice(from, to), at: from });
   };
   for (let at = source.indexOf("{{"); at >= 0; at = source.indexOf("{{", pos)) {
+    step();
     const trimBefore = /^\{\{-\s/.test(source.slice(at, at + 4));
     text(at, trimBefore);
     let i = at + (trimBefore ? 3 : 2);
@@ -224,16 +244,11 @@ export function readTemplate(source: string, defined: Map<string, Part[]>): Part
       i = end + 2;
     }
     const start = i;
-    // `}}` inside a string does not end the action.
-    const skip = /"(?:[^"\\\n]|\\.)*"|`[^`]*`|'(?:[^'\\\n]|\\.)+'|\}\}/g;
-    skip.lastIndex = i;
-    let close: RegExpExecArray | null;
-    while ((close = skip.exec(source)) && close[0] !== "}}");
-    if (!close) throw new Error("an action is not closed");
-    pos = close.index + 2;
-    trimNext = /\s-$/.test(source.slice(Math.max(start, close.index - 2), close.index)) || (comment !== null && /^\s*-$/.test(source.slice(start, close.index)));
+    const close = endOfAction(source, i);
+    pos = close + 2;
+    trimNext = /\s-$/.test(source.slice(Math.max(start, close - 2), close)) || (comment !== null && /^\s*-$/.test(source.slice(start, close)));
     if (comment) continue;
-    const code = source.slice(start, close.index - (trimNext ? 1 : 0)).trim();
+    const code = source.slice(start, close - (trimNext ? 1 : 0)).trim();
     if (code === "") throw new Error("an action is empty");
     let word = KEYWORD.exec(code)?.[1];
     let rest = word ? code.slice(word.length).trim() : code;
@@ -403,6 +418,11 @@ export class Templates {
   private depth = 0;
   private gaps = 0;
 
+  /** Splits a file into its parts, and keeps what it defines. */
+  read(source: string): Part[] {
+    return readTemplate(source, this.defined, () => this.step());
+  }
+
   /** One file with the data it is given. */
   render(parts: Part[], data: Value): Rendered {
     const out = new Output();
@@ -526,7 +546,7 @@ export class Templates {
       this.depth++;
       this.step(1 + Math.floor(text.length / 100));
       const inner = new Output();
-      this.run(readTemplate(text, this.defined), args[1], this.root(args[1]), inner);
+      this.run(this.read(text), args[1], this.root(args[1]), inner);
       this.depth--;
       return inner.text;
     }
