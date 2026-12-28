@@ -22,7 +22,7 @@ const SECRET_KEY =
 const NOT_SECRET_KEY = /(?:^|_)(?:public|publishable|anon|max|min|num|next_public)_|(?:^|_)(?:use|has|require|enable|disable|no|skip)_/;
 
 const PLACEHOLDER =
-  /\$\{|\$\(|^\$|%\w+%|\{\{|\}\}|^\{[\w.: -]+\}$|<[^<>]+>|\[[\w -]+\]|\byour|your[_-]?|[_-]here\b|x{4,}|\*{3,}|\.{3}|…|example|placeholder|replace|insert|dummy|fake|redacted|sample|^(?:op|env|file|vault|secret|keychain|aws-sm|pass|keyring|input):|^(?:none|null|undefined|todo|tbd|token|key|string|value|n\/a|optional|required)$|^-+$/i;
+  /\$\{|\$\(|^\$|%\w+%|\{\{|\}\}|^\{[\w.: -]+\}$|<[^<>]+>|\[[\w -]+\]|\byour|your[_-]?|[_-]here\b|x{4,}|\*{3,}|\.{3}|…|example|placeholder|^(?:choose|pick|enter|set|insert)[_-](?:a|an|your|the|some)[_-]|replace|insert|dummy|fake|redacted|sample|^(?:op|env|file|vault|secret|keychain|aws-sm|pass|keyring|input):|^(?:none|null|undefined|todo|tbd|token|key|string|value|n\/a|optional|required)$|^-+$/i;
 
 const COMMON = /^(?:admin|root|password|passw0rd|pass|postgres|mysql|redis|mongo|guest|user|test|testing|demo|default|secret|changeme|change[_-]?me.*|change[_-]?this.*|letmein|qwerty|minioadmin|dev|devtoken|dev[_-](?:token|secret|key|password)|neo4j|elastic|1234\d*|admin123|password\d+|test[_-]?(?:token|key|secret))$/i;
 

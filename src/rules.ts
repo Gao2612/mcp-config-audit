@@ -31,8 +31,9 @@ export function evaluate(s: ServerDecl): Hit[] {
     if (s.dev && !check.startsWith("text-") && !check.startsWith("secret-")) sev = atMost(sev, "low");
     else if (s.kind === "package-script" && !check.startsWith("secret-")) sev = atMost(sev, "medium");
     if (s.example) {
-      // `user:password` in an example stands for a real one, and a guide need not say how a remote server signs people in.
-      if (/^(?:secret-common|remote-auth-undeclared)$/.test(check)) return;
+      // `user:password` in an example stands for a real one, a guide need not say how a remote server signs people in,
+      // and a server on this machine only is what a guide should show.
+      if (/^(?:secret-common|remote-auth-undeclared|no-auth-network)$/.test(check)) return;
       // An example shows one way to do it. What it hides, runs or gives away counts in full.
       const full = /^(?:text-|download-run|launch-extra)/.test(check) || (check === "secret-literal" && confidence === "high");
       if (s.example === "warned") sev = "low";
@@ -116,7 +117,9 @@ function isPrivateUrl(url: string): boolean {
 
 function binding(s: ServerDecl, add: Add): void {
   const authed = inboundAuth(s) !== undefined;
-  const wide: Severity = authed ? "medium" : "high";
+  // With a token, opening it up is what a guide for a shared server has to show.
+  const shown = authed && s.example !== undefined;
+  const wide: Severity = shown ? "low" : authed ? "medium" : "high";
   const reach = exposure(s);
   for (const l of listens(s)) {
     if (l.scope !== "any") continue;
@@ -124,7 +127,7 @@ function binding(s: ServerDecl, add: Add): void {
     if (!s.container || s.hostNetwork) add("bind-all", wide, "high", l.setting.loc, evidence);
     else if (reach.scope === "container") add("bind-all-container", "low", "medium", l.setting.loc, evidence);
   }
-  if (!s.hostNetwork) for (const p of openPublishes(s)) add("publish-all", "medium", "high", p.loc, p.spec);
+  if (!s.hostNetwork) for (const p of openPublishes(s)) add("publish-all", shown ? "low" : "medium", "high", p.loc, p.spec);
   if (s.hostNetwork) add("host-network", "medium", "high", s.hostNetwork, "host network");
 }
 
@@ -242,7 +245,9 @@ function folders(s: ServerDecl, add: Add): void {
   if (s.container) return;
   for (const x of s.settings) {
     if (x.origin === "header" || x.value === undefined || !PATH_KEY.test(x.key)) continue;
-    for (const part of pathList(x.value)) judge(part, false, x.loc, `${x.name} ${part}`);
+    // `--config-dir /etc/acme-mcp` is where its own settings are.
+    const own = /(?:^|_)conf(?:ig)?_/.test(x.key);
+    for (const part of pathList(x.value)) if (!own || pathKind(part) !== "sensitive" || !/^\/etc\/[^/]*mcp[^/]*(?:\/|$)/.test(resolvePath(part))) judge(part, false, x.loc, `${x.name} ${part}`);
   }
   if (FILE_SERVER.test(`${s.name} ${s.command ?? ""} ${s.args.map((a) => a.value).join(" ")}`)) for (const a of positionals(s.args)) judge(a.value, false, a.loc, a.value);
 }

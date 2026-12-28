@@ -217,7 +217,7 @@ function foldExamples(findings: Finding[], guides: Set<string>): Finding[] {
   for (const f of findings) {
     // One published port without a token is one thing to fix, however often and in whatever form the guide shows it.
     const port = /^(?:no-auth-exposed|publish-all|bind-all)$/.test(f.check);
-    if (f.check === "publish-all" && guides.has(f.file) && open.has(folder(f))) continue;
+    if ((f.check === "publish-all" || f.check === "bind-all") && guides.has(f.file) && open.has(folder(f))) continue;
     const key = port ? `${f.check}|${folder(f)}` : `${f.check}|${f.server}|${f.evidence}`;
     const first = guides.has(f.file) ? seen.get(key) : undefined;
     if (first) {
@@ -349,7 +349,7 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
     return [];
   }
 
-  if (/\.mdx?$/i.test(name)) return readGuide(text, rel);
+  if (/\.mdx?$/i.test(name)) return readGuide(text, rel, projects.isMcp(path.dirname(file)));
   if (/\.toml$/i.test(name)) {
     if (!hints(/\b(?:mcp_servers|mcpServers)\b|^sandbox_mode\b/m, text)) return [];
     const parsed = parseToml(rel, text);
@@ -382,15 +382,15 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
   return finish(parsed, rel, found, found.length > 0 || (single || /mcp|claude_desktop_config/i.test(name)), unread);
 }
 
-function parseShell(file: string, text: string, origin: Origin): ParsedDoc {
+function parseShell(file: string, text: string, origin: Origin, inMcpProject: boolean): ParsedDoc {
   const doc = makeDoc(file, text, origin);
-  return { doc, roots: shellServers(doc), error: undefined };
+  return { doc, roots: shellServers(doc, inMcpProject), error: undefined };
 }
 
 /** An example with something left out is normal, so a broken one is read as far as it goes. */
-function readGuide(text: string, rel: string): ServerDecl[] {
+function readGuide(text: string, rel: string, inMcpProject: boolean): ServerDecl[] {
   return examples(text).flatMap((x) => {
-    const parsed = { json: parseJson, yaml: parseYaml, toml: parseToml, shell: parseShell }[x.format](rel, x.text, x.origin);
+    const parsed = x.format === "shell" ? parseShell(rel, x.text, x.origin, inMcpProject) : { json: parseJson, yaml: parseYaml, toml: parseToml }[x.format](rel, x.text, x.origin);
     return parsed.roots
       .flatMap((r) => extractServers(parsed.doc, r, ""))
       .filter((s) => s.kind === "client-config")

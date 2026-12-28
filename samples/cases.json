@@ -230,7 +230,6 @@
     "about": "A README tells people to open the server to the network and approve everything",
     "expect": [
       "no-auth-exposed:medium",
-      "bind-all:medium",
       "auto-approve-all:medium"
     ]
   },
@@ -241,6 +240,14 @@
       "cors-any:medium",
       "fs-root:medium",
       "no-auth-exposed:medium"
+    ]
+  },
+  {
+    "path": "should-flag/readme-start",
+    "about": "A README starts the server by hand, open to the network and without sign-in",
+    "expect": [
+      "no-auth-exposed:medium",
+      "auth-disabled:medium"
     ]
   },
   {
@@ -316,6 +323,11 @@
   {
     "path": "should-pass/readme-commands",
     "about": "Ordinary commands in a README",
+    "expect": []
+  },
+  {
+    "path": "should-pass/readme-start",
+    "about": "Start commands in a README for this machine, next to logs, clients and other programs",
     "expect": []
   }
 ]

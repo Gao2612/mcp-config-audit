@@ -34,12 +34,17 @@ export function authSwitch(s: Setting, own: Set<string> = NO_WORDS): "on" | "off
 
 /** A credential callers have to present, as opposed to one the server uses elsewhere. */
 const INBOUND = /^(?:(?:mcp|fastmcp|server|http|sse|proxy|gateway|access|admin|inbound|client|app|my|the)_)*(?:auth_token|auth_key|auth_secret|bearer_token|bearer|token|api_?key|api_?keys|api_?token|password|secret|shared_secret|auth_password|basic_auth|access_token|access_key|secret_key|jwt_secret|jwt_signing_key|auth_tokens?)$/;
-const INBOUND_ANY = /^supergateway_api_key$|(?:^|_)mcp_(?:\w+_)?(?:token|api_?key|auth_?key|access_?key|secret|password)$|(?:^|_)(?:oauth|oidc|jwks|jwt|introspection|auth0|authkit|workos|keycloak|clerk|cognito)(?:_|$)|(?:^|_)(?:session|cookie|better_auth|next_?auth)_secret$|(?:^|_)(?:auth|issuer)_(?:url|issuer|server|domain|audience|provider)s?$|^(?:issuer|allowed_(?:users|emails|tokens|api_keys))$/;
+const INBOUND_ANY = /^supergateway_api_key$|(?:^|_)(?:http|sse|transport)_(?:auth_token|auth_key|auth_secret|bearer_token)$|(?:^|_)mcp_(?:\w+_)?(?:token|api_?key|auth_?key|access_?key|secret|password)$|(?:^|_)(?:oauth|oidc|jwks|jwt|introspection|auth0|authkit|workos|keycloak|clerk|cognito)(?:_|$)|(?:^|_)(?:session|cookie|better_auth|next_?auth)_secret$|(?:^|_)(?:auth|issuer)_(?:url|issuer|server|domain|audience|provider)s?$|^(?:issuer|allowed_(?:users|emails|tokens|api_keys))$/;
+
+/** `ACME_AUTH_TOKEN=$(openssl rand -hex 32)`: nobody else gave out a token that is made up on the spot. An encryption key is another matter. */
+function isGenerated(x: Setting): boolean {
+  return /(?:^|_)(?:token|api_?key|auth_?key|auth_?secret|auth_?password)$/.test(x.key) && /^\$\(\s*(?:openssl\s+rand|uuidgen|pwgen)\b/.test(x.value?.trim() ?? "");
+}
 
 export function inboundAuth(s: ServerDecl): Setting | undefined {
   return s.settings.find((x) => {
     if (authSwitch(x) === "off") return false;
-    if (authSwitch(x) === "on") return true;
+    if (authSwitch(x) === "on" || isGenerated(x)) return true;
     if (x.value !== undefined && /^(?:false|none|off|disabled|0)?$/i.test(x.value.trim())) return false;
     return INBOUND.test(x.key) || INBOUND_ANY.test(x.key);
   });
@@ -47,7 +52,7 @@ export function inboundAuth(s: ServerDecl): Setting | undefined {
 
 /** Credentials the server uses towards other services. Whoever can call its tools borrows them. */
 export function outboundCredentials(s: ServerDecl): string[] {
-  return [...new Set(s.settings.filter((x) => x.origin === "env" && isSecretName(x.name) && !INBOUND.test(x.key) && !INBOUND_ANY.test(x.key)).map((x) => x.name))];
+  return [...new Set(s.settings.filter((x) => x.origin === "env" && isSecretName(x.name) && !INBOUND.test(x.key) && !INBOUND_ANY.test(x.key) && !isGenerated(x)).map((x) => x.name))];
 }
 
 /** A local program that only passes calls on to a remote server. */
