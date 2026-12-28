@@ -47,7 +47,7 @@ export function extractServers(doc: TextDoc, root: TNode, fileName: string): Ser
   const wrapped = [get(root, "server"), ...items(get(root, "servers")).map((s) => get(s, "server") ?? s)];
   for (const manifest of [root, ...wrapped]) if (manifest && isRegistryManifest(manifest)) append(out, fromRegistryManifest(doc, manifest));
 
-  if (isBundleManifest(root)) out.push(fromBundleManifest(doc, root));
+  if (isBundleManifest(root)) append(out, fromBundleManifest(doc, root));
   append(out, fromClientConfig(doc, root, base), fromClientSettings(doc, root), fromGoose(doc, root));
   if (/^smithery\.ya?ml$/.test(base)) out.push(fromSmithery(doc, root));
 
@@ -387,7 +387,8 @@ function isBundleManifest(root: TNode): boolean {
   return get(root, "manifest_version", "dxt_version") !== undefined && get(server, "mcp_config", "entry_point", "type") !== undefined;
 }
 
-function fromBundleManifest(doc: TextDoc, root: TNode): ServerDecl {
+/** One entry, and one more for every platform that is started in its own way. */
+function fromBundleManifest(doc: TextDoc, root: TNode): ServerDecl[] {
   const name = str(get(root, "name")) ?? "bundle";
   const s = newServer(name, "bundle-manifest", locOf(doc, get(root, "server") ?? root));
   s.description = str(get(root, "description")) ?? "";
@@ -408,7 +409,14 @@ function fromBundleManifest(doc: TextDoc, root: TNode): ServerDecl {
   }
   readTools(doc, s, get(root, "tools"));
   readPrompts(doc, s, get(root, "prompts"));
-  return s;
+  const overrides = props(get(config, "platform_overrides")).slice(0, 20).map((p) => {
+    const other = newServer(name, "bundle-manifest", locAt(doc, p.offset, p.value.path));
+    const env = [...toSettings(doc, get(config, "env"), "env"), ...toSettings(doc, get(p.value, "env"), "env")];
+    append(other.settings, [...new Map(env.map((x) => [x.name, x])).values()]);
+    applyCommand(other, [...toArgs(doc, get(p.value, "command") ?? get(config, "command")), ...toArgs(doc, get(p.value, "args") ?? get(config, "args"))]);
+    return other;
+  });
+  return [s, ...overrides];
 }
 
 // ------------------------------------------------------------------- tools list

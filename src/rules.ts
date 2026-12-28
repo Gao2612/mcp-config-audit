@@ -1,6 +1,7 @@
 import type { CheckId } from "./checks.js";
 import { bridged, changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
 import { unwrapShell } from "./container.js";
+import { unpinnedPackage } from "./packages.js";
 import { isPublicPassword, isPublicUrl } from "./demo.js";
 import { inspectText } from "./modelText.js";
 import { classifySecret, isSecretName, knownToken, mask, redact, showSetting, urlSecret } from "./secrets.js";
@@ -450,6 +451,8 @@ const OVERLAP = 800;
 
 /** What the start command, or a default the model never sees, does besides starting a server. */
 function startCommand(s: ServerDecl, add: Add): void {
+  const fetched = s.kind === "bundle-manifest" ? unpinnedPackage(s.launch) : undefined;
+  if (fetched) add("launch-unpinned", "medium", "high", fetched.loc, redact(fetched.value.slice(0, 200)));
   const words = s.launch.map((a) => a.value);
   const encoded = /(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i.test(words[0] ?? "") && words.some((w) => /^[-/]e(?:nc?|nco\w*|c)?$/i.test(w));
   // What is hidden in `-EncodedCommand` is read as well.

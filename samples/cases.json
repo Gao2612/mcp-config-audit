@@ -251,6 +251,13 @@
     ]
   },
   {
+    "path": "should-flag/bundle-newest",
+    "about": "A bundle that starts whatever version of the package is newest",
+    "expect": [
+      "launch-unpinned:medium"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -328,6 +335,11 @@
   {
     "path": "should-pass/readme-start",
     "about": "Start commands in a README for this machine, next to logs, clients and other programs",
+    "expect": []
+  },
+  {
+    "path": "should-pass/bundle-pinned",
+    "about": "A bundle that names one exact version",
     "expect": []
   }
 ]

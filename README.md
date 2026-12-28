@@ -95,7 +95,7 @@ This audits the files in [`samples/`](samples), some that must be flagged and so
 - **Phrases, not meaning.** `CA-004` knows common wordings in English and Chinese, and "ignore previous instructions" in eight more languages. A new wording gets past it.
 - **Not read yet:** `.env` files and Kubernetes and Helm files. Start commands in a guide are read when the program, package or module is named after MCP, or when they start a script in an MCP project.
 - **Left out:** installed and built code, such as `node_modules`, `vendor`, `dist` and `build`. Point the command at one of them to audit it.
-- Known-vulnerable versions and unpinned packages are left to other tools.
+- Known-vulnerable versions, and unpinned packages outside bundles, are left to other tools.
 
 ## License
 
