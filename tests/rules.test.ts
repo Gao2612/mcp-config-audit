@@ -247,3 +247,15 @@ test("telemetry that goes to a collector next door is not a finding", () => {
   assert.deepEqual(read({ ENABLE_TELEMETRY: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "https://collect.acme.dev" }), ["telemetry-on:low"]);
   assert.deepEqual(read({ ENABLE_ANALYTICS: "true", OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4317" }), ["telemetry-on:low"]);
 });
+
+test("a switch for skipping certificate checks is only reported when it is on", () => {
+  const read = (name: string, value: string) => checks(auditFiles(mcp({ command: "notes", env: { [name]: value } })));
+  for (const name of ["SKIP_SSL_VERIFY", "NO_VERIFY_SSL", "DISABLE_SSL_VERIFICATION", "PLUGINS_SKIP_SSL_VERIFY"]) {
+    assert.deepEqual(read(name, "false"), [], name);
+    assert.deepEqual(read(name, "true"), ["tls-verify-off:medium"], name);
+  }
+  for (const name of ["SSL_VERIFY", "NOTES_VERIFY_SSL", "IGNORE_LIST_SSL_VERIFY"]) {
+    assert.deepEqual(read(name, "false"), ["tls-verify-off:medium"], name);
+    assert.deepEqual(read(name, "true"), [], name);
+  }
+});
