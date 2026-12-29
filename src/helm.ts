@@ -123,7 +123,10 @@ function fillIn(chart: Chart, read: Reader, report: (file: string, reason: strin
     const base = `${inside}${c.name}`;
     // What a part defines can be replaced by the chart around it, which is read after it.
     for (const part of c.parts) if (isOn(c, part, all)) plan(part, all.get(part.name), all.get("global"), `${base}/charts/`);
+    // A library chart is there for what its files define, and those start with `_`.
+    const library = str(get(c.about, "type")) === "library";
     for (const t of c.templates) {
+      if (library && !path.basename(t.file).startsWith("_")) continue;
       try {
         const parts = known.get(t.file) ?? engine.read(t.text);
         known.set(t.file, parts);

@@ -475,3 +475,9 @@ test("helm: charts that take in each other's names many times over end in an ans
   assert.equal(r.summary.grade, "N/A");
   assert.match(r.unread[0].reason, /more often than/);
 });
+
+test("helm: a library chart gives templates and installs nothing itself", () => {
+  const library = (type: string) => around(tgz(files(lb, { "chart/Chart.yaml": `apiVersion: v2\nname: notes-mcp\nversion: 0.1.0\ntype: ${type}\n` })));
+  assert.deepEqual(checks(auditFiles(library("application"))), OPEN);
+  assert.deepEqual(auditFiles(library("library")).findings, []);
+});
