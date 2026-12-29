@@ -128,3 +128,13 @@ test("env files are read the way dotenv does it", () => {
   auditFiles({ ...SDK, ".env": `K=${KEY}`, ".gitignore": `${"*a".repeat(500)}\n`.repeat(2000), [`${"a".repeat(200)}/.env`]: `K=${KEY}` });
   assert.ok(Date.now() - start < 5000, `${Date.now() - start} ms`);
 });
+
+test("env files: thousands of passwords and connection strings are read in bounded time", () => {
+  const passwords = Array.from({ length: 20_000 }, (_, i) => `A${i}_PASSWORD=q7Zt2LmX${i}`);
+  const urls = Array.from({ length: 5000 }, (_, i) => `U${i}=postgres://notes:q7Zt2LmX${i}@db.example/x`);
+  const started = Date.now();
+  const r = env([...passwords, ...urls, "LAST=postgres://notes:h4Rk8WvYs@db.example/x"].join("\n"), ".env");
+  assert.ok(Date.now() - started < 8000, `${Date.now() - started} ms`);
+  // The same password again inside a connection string is one thing to fix.
+  assert.equal(r.findings.length, 20_001);
+});
