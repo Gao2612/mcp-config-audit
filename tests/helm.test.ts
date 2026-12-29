@@ -175,7 +175,14 @@ test("helm: expressions come out as Helm prints them", () => {
     ["len .Values.a.b", "2"],
     ["kindOf .Values.a", "map"],
     ['toJson .Values.a.b | replace "\\"" ""', "[x,y]"],
-    ["`raw }} text`", "raw }} text"]
+    ["`raw }} text`", "raw }} text"],
+    // A version with parts left out, and the short forms of a range.
+    ...([
+      ["1.2", "1.2.7", true], ["1.2", "1.3.0", false], ["1.x", "1.9.0", true], ["1.x.x", "2.0.0", false], ["*", "7.1.0", true], ["v1", "1.4.0", true],
+      ["^1.2.3", "1.9.0", true], ["^1.2.3", "1.2.2", false], ["^1.2.3", "2.0.0", false], ["^0.2.3", "0.2.9", true], ["^0.2.3", "0.3.0", false], ["^0.0.3", "0.0.4", false], ["^0", "0.9.1", true],
+      ["~1.2.3", "1.2.9", true], ["~1.2.3", "1.3.0", false], ["~1", "1.9.0", true], ["~1.2", "1.3.0", false],
+      [">1.2", "1.2.9", false], [">1.2", "1.3.0", true], ["<=1.2", "1.2.9", true], ["!=1.2", "1.2.9", false], [">=1.2 <2", "1.5.0", true], [">= 1.2, < 1.4", "1.5.0", false], ["1.0.0 || ^2.1.0", "2.3.0", true]
+    ] as const).map(([range, version, want]): [string, string] => [`semverCompare "${range}" "${version}" | toString`, String(want)])
   ] as const) assert.equal(printed(expression, v), want, expression);
 });
 
