@@ -148,6 +148,8 @@ export interface ServerDecl {
   envFiles: (Arg & { fromCommand?: boolean })[];
   /** An env file inside a bundle, read together with the manifest. Only what is in the file is reported for it. */
   packed: { file: string; secretsOnly: boolean } | undefined;
+  /** Counted already: the same server, read together with another chart of the same name. */
+  again: boolean;
   /** Development or test entry. */
   dev: boolean;
   /** Shown in documentation, `warned` when the words before it say not to do it. */

@@ -109,12 +109,13 @@ export function audit(options: AuditOptions): AuditResult {
   // Manifests of one folder are applied together.
   for (const [dir, objects] of manifests) take(dir, () => extractKubernetes(objects));
   const budget = { unpacked: MAX_UNPACKED };
-  for (const dir of outerCharts(charts)) take(dir, () => extractKubernetes(chartObjects(dir, chartReader(base, options.exclude ?? [], budget), unread)));
+  const rivals = new Map<string, string>();
+  for (const dir of outerCharts(charts)) take(dir, () => readChart(dir, chartReader(base, options.exclude ?? [], budget), unread, rivals));
   // What a server above was started with was looked at there, with the rest of what it is started with.
   for (const file of envFiles) if (!settings.used.has(file)) take(file, (rel) => readEnvFile(file, rel, single || projects.isMcp(path.dirname(file)), settings, unread));
 
   const guides = new Set(audited.filter((a) => a.kinds.includes("documentation")).map((a) => a.file));
-  const all = foldExamples(inOrder(hits), guides);
+  const all = foldExamples(inOrder(dropTwins(hits, rivals)), guides);
   const min = options.minSeverity ? SEVERITY_RANK[options.minSeverity] : 0;
   const findings = all.filter((f) => SEVERITY_RANK[f.severity] >= min);
   const bySeverity: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
@@ -136,7 +137,7 @@ export function audit(options: AuditOptions): AuditResult {
     target: options.target,
     summary: {
       files: audited.length,
-      servers: servers.filter((s) => !s.packed).length,
+      servers: servers.filter((s) => !s.packed && !s.again).length,
       tools: servers.reduce((n, s) => n + s.tools.length, 0),
       score,
       grade: gradeOf(score),
@@ -231,6 +232,45 @@ function isFile(file: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Where a file of a chart is in the first chart of the same name, by the folders in `rivals`. */
+function inFirst(file: string, rivals: Map<string, string>): string {
+  let at = file;
+  for (let n = 0, end = at.indexOf("/"); end >= 0 && n < 10; end = at.indexOf("/", end + 1)) {
+    const first = rivals.get(at.slice(0, end));
+    if (first === undefined) continue;
+    at = first + at.slice(end);
+    end = -1;
+    n++;
+  }
+  return at;
+}
+
+/** The servers of a chart. Where it holds two charts of one name, those of each. */
+function readChart(dir: string, read: Reader, unread: SkippedFile[], rivals: Map<string, string>): ServerDecl[] {
+  const chart = chartObjects(dir, read, unread);
+  for (const [other, first] of chart.rivals) rivals.set(other, first);
+  const known = new Set<string>();
+  return chart.ways.flatMap((objects) => {
+    const servers = extractKubernetes(objects);
+    const names = servers.map((s) => `${inFirst(s.loc.file, rivals)}|${s.name}`);
+    servers.forEach((s, i) => (s.again = known.has(names[i])));
+    for (const name of names) known.add(name);
+    return servers;
+  });
+}
+
+/** What two charts of one name both say is one thing to fix. */
+function dropTwins(findings: Finding[], rivals: Map<string, string>): Finding[] {
+  if (rivals.size === 0) return findings;
+  const key = (f: Finding, file: string): string => `${f.check}|${file}|${f.server}|${f.evidence}`;
+  const said = new Map<string, number>();
+  for (const f of findings) said.set(key(f, f.file), Math.max(said.get(key(f, f.file)) ?? 0, SEVERITY_RANK[f.severity]));
+  return findings.filter((f) => {
+    const first = inFirst(f.file, rivals);
+    return first === f.file || (said.get(key(f, first)) ?? 0) < SEVERITY_RANK[f.severity];
+  });
 }
 
 /** What one packed chart may unpack to, the ones of a chart together, and all of them. */

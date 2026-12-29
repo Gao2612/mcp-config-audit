@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import path from "node:path";
 import { append } from "./append.js";
 import { type Dict, fromPlain, overlay, type Part, type Rendered, Templates, UNKNOWN, type Value } from "./gotemplate.js";
@@ -7,6 +8,8 @@ import type { SkippedFile } from "./types.js";
 
 const MAX_FILES = 2000;
 const MAX_CHARTS = 100;
+/** In how many ways a chart is filled in when it holds several charts of one name. */
+const MAX_WAYS = 8;
 /** Text of all templates of a chart together. */
 const MAX_TEXT = 24 * 1024 * 1024;
 const WHOLE_LINE = new RegExp(`^([ \\t]*)${UNKNOWN}[ \\t]*$`, "gm");
@@ -25,11 +28,14 @@ interface Chart {
   dir: string;
   /** What it is called in the values of the chart around it. */
   name: string;
-  version: string | undefined;
   about: TNode | undefined;
   values: Value;
   templates: { file: string; text: string }[];
   parts: Chart[];
+  /** Others of the same name in the same folder. Helm goes through them in no fixed order, and the one it takes wins. */
+  rivals: Chart[];
+  /** What it says, whatever it is packed in. */
+  print: string;
   /** Files that belong to it and could not be read. */
   missed: { file: string; reason: string }[];
 }
@@ -47,20 +53,55 @@ export function outerCharts(charts: Set<string>): string[] {
   return [...charts].filter((dir) => !(path.basename(path.dirname(dir)) === "charts" && charts.has(path.dirname(path.dirname(dir)))));
 }
 
+export interface ChartObjects {
+  /** What the chart makes with its default values, once for every way to choose between charts of one name. */
+  ways: KubeObject[][];
+  /** Folders and archives of one name: where the first one is, by where the other is. */
+  rivals: Map<string, string>;
+}
+
 /** The Kubernetes objects that a chart makes with its default values. */
-export function chartObjects(dir: string, read: Reader, unread: SkippedFile[]): KubeObject[] {
+export function chartObjects(dir: string, read: Reader, unread: SkippedFile[]): ChartObjects {
   const budget = { files: MAX_FILES, charts: MAX_CHARTS, text: MAX_TEXT };
   const chart = load(dir, read, budget, 0);
-  if (!chart || !mentionsMcp(chart, read)) return [];
-  const report = (c: Chart): void => {
-    for (const m of c.missed) unread.push({ file: read.relative(m.file), reason: m.reason });
-    c.parts.forEach(report);
+  const rivals = new Map<string, string>();
+  if (!chart || !mentionsMcp(chart, read)) return { ways: [], rivals };
+  const said = new Set<string>();
+  const report = (file: string, reason: string): void => {
+    const known = `${file}|${reason}`;
+    if (!said.has(known)) unread.push({ file: read.relative(file), reason });
+    said.add(known);
   };
-  report(chart);
+  const visit = (c: Chart): void => {
+    for (const m of c.missed) report(m.file, m.reason);
+    for (const part of c.parts) {
+      visit(part);
+      for (const other of part.rivals) {
+        rivals.set(read.relative(other.dir), read.relative(part.dir));
+        visit(other);
+      }
+    }
+  };
+  visit(chart);
+  const all = ways(chart, (c) => report(c.dir.replace(/!$/, ""), "more charts of the same name than are read"));
+  return { ways: all.map((c) => fillIn(c, read, report)), rivals };
+}
+
+/** The chart with one of each name in it, until every one had its turn. */
+function ways(chart: Chart, leftOut: (c: Chart) => void): Chart[] {
+  const options = chart.parts.map((part) => {
+    const all = [part, ...part.rivals].flatMap((c) => ways(c, leftOut));
+    all.slice(MAX_WAYS).forEach(leftOut);
+    return all.slice(0, MAX_WAYS);
+  });
+  return Array.from({ length: Math.max(1, ...options.map((o) => o.length)) }, (_, i) => ({ ...chart, parts: options.map((o) => o[Math.min(i, o.length - 1)]) }));
+}
+
+function fillIn(chart: Chart, read: Reader, report: (file: string, reason: string) => void): KubeObject[] {
   const engine = new Templates();
   const files: { file: string; chart: Chart; data: Value; parts: Part[] }[] = [];
   const failed = (file: string, e: unknown): void => {
-    unread.push({ file: read.relative(file), reason: `the template could not be filled in: ${e instanceof Error ? e.message.split("\n")[0].replace(/[^\x20-\x7e]/g, "?").slice(0, 200) : "unknown error"}` });
+    report(file, `the template could not be filled in: ${e instanceof Error ? e.message.split("\n")[0].replace(/[^\x20-\x7e]/g, "?").slice(0, 200) : "unknown error"}`);
   };
   const plan = (c: Chart, given: Value, globals: Value, inside: string): void => {
     const values = overlay(c.values, given);
@@ -136,28 +177,50 @@ function load(dir: string, read: Reader, budget: { files: number; charts: number
     }
   };
   visit(path.join(dir, "templates"), 0);
-  const parts: Chart[] = [];
+  const found: Chart[] = [];
   // Folders first, because an archive beside one is usually where it was unpacked from.
   const inside = read.list(path.join(dir, "charts")).filter((e) => !/^[._]/.test(e.name));
   for (const e of [...inside.filter((x) => x.isDirectory()), ...inside.filter((x) => !x.isDirectory() && x.name.endsWith(".tgz"))]) {
     const at = path.join(dir, "charts", e.name);
     if (e.isDirectory()) {
       const part = load(at, read, budget, depth + 1);
-      if (part) parts.push(part);
+      if (part) found.push(part);
       continue;
     }
     if (read.excluded(at)) continue;
     const problem = budget.charts > 0 && depth < 5 ? read.open(at) : "more charts than are read";
     const part = problem === undefined ? load(`${at}!`, read, budget, depth + 1) : undefined;
     if (!part) missed.push({ file: at, reason: `the packed chart could not be read: ${problem ?? "its Chart.yaml is too large"}` });
-    else if (!parts.some((p) => p.name === part.name && p.version === part.version)) parts.push(part);
+    else found.push(part);
   }
   // The same part can be used twice under two names; what counts is what the first one is called.
-  for (const p of parts) {
+  const parts = new Map<string, Chart>();
+  for (const p of found) {
     const entry = items(get(root, "dependencies")).find((d) => str(get(d, "name")) === p.name);
     p.name = str(get(entry, "alias")) ?? p.name;
+    const first = parts.get(p.name);
+    if (!first) parts.set(p.name, p);
+    else if (![first, ...first.rivals].some((x) => x.print === p.print)) first.rivals.push(p);
   }
-  return { dir, name: str(get(root, "name")) ?? path.basename(dir), version: str(get(root, "version")), about: root, values: given ? fromPlain(toPlain(given)) : new Map(), templates, parts, missed };
+  const inner = [...parts.values()];
+  const lines = (text: string): string => text.replace(/\r\n?/g, "\n").trimEnd();
+  const print = crypto.createHash("sha256").update(
+    JSON.stringify([
+      root ? sorted(root) : "",
+      lines(values ?? ""),
+      templates.map((t) => [path.relative(dir, t.file), lines(t.text)]).sort(([x], [y]) => (x < y ? -1 : 1)),
+      inner.flatMap((c) => [c, ...c.rivals]).map((c) => c.print).sort(),
+      // What it reads or could not read is not compared, so it is not taken for the same.
+      missed.length > 0 || templates.some((t) => /\.Files\b/.test(t.text)) ? dir : ""
+    ])
+  );
+  return { dir, name: str(get(root, "name")) ?? path.basename(dir), about: root, values: given ? fromPlain(toPlain(given)) : new Map(), templates, parts: inner, rivals: [], print: print.digest("hex"), missed };
+}
+
+/** The same for two files that differ in order, comments and quotes only. */
+function sorted(n: TNode): unknown {
+  if (n.kind === "scalar") return String(n.value);
+  return n.kind === "array" ? n.items.map(sorted) : n.props.map((p): [string, unknown] => [p.key, sorted(p.value)]).sort(([a], [b]) => (a < b ? -1 : 1));
 }
 
 function toPlain(n: TNode): unknown {
@@ -166,7 +229,7 @@ function toPlain(n: TNode): unknown {
 }
 
 function mentionsMcp(c: Chart, read: Reader): boolean {
-  return /mcp/i.test(c.name) || c.missed.some((m) => /mcp/i.test(path.basename(m.file))) || c.templates.some((t) => /mcp/i.test(t.text)) || /mcp/i.test(read.text(path.join(c.dir, "values.yaml")) ?? "") || c.parts.some((p) => mentionsMcp(p, read));
+  return /mcp/i.test(c.name) || c.missed.some((m) => /mcp/i.test(path.basename(m.file))) || c.templates.some((t) => /mcp/i.test(t.text)) || /mcp/i.test(read.text(path.join(c.dir, "values.yaml")) ?? "") || c.parts.some((p) => [p, ...p.rivals].some((x) => mentionsMcp(x, read)));
 }
 
 /** `condition: database.enabled` leaves a part out when that value is false. */
