@@ -1,0 +1,4 @@
+apiVersion: v2
+name: notes-mcp
+description: MCP server for notes
+version: 0.1.0
