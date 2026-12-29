@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { auditFiles, checks } from "./helpers.js";
+import zlib from "node:zlib";
+import { auditFiles, checks, tar, type TarEntry, tgz } from "./helpers.js";
 
 const HELPERS = `{{/* Names */}}
 {{- define "notes.name" -}}
@@ -259,4 +260,109 @@ test("helm: broken and hostile charts end in an answer, not in a crash", () => {
   // Nothing outside the chart is read.
   assert.equal(printed('.Files.Get "../secret.txt"', {}, { "secret.txt": "hidden" }), "");
   assert.equal(printed('.Files.Get "note.txt"', {}, { "chart/note.txt": "shown" }), "shown");
+});
+
+/** The chart of these tests inside another one, packed the way `helm dependency update` leaves it there. */
+const NAME = "all/charts/notes-mcp-0.1.0.tgz";
+const files = (values: Values = {}, more: Record<string, string> = {}): Record<string, string> => Object.fromEntries(Object.entries(chart(values, more)).map(([k, v]) => [k.replace("chart/", "notes-mcp/"), v]));
+const around = (archive: Buffer, parent: Values = {}, about = ""): Record<string, string | Buffer> => ({ "all/Chart.yaml": `apiVersion: v2\nname: everything\nversion: 0.1.0\n${about}`, "all/values.yaml": JSON.stringify(parent), [NAME]: archive });
+
+test("helm: a packed chart inside a chart is audited like a folder", () => {
+  const run = (parent: Values, about?: string) => checks(auditFiles(around(tgz(files()), parent, about)));
+  assert.deepEqual(run({}), NEAR);
+  assert.deepEqual(run({ "notes-mcp": lb }), OPEN);
+  const optional = "dependencies:\n  - name: notes-mcp\n    condition: notes-mcp.enabled\n";
+  assert.deepEqual(run({ "notes-mcp": { ...lb, enabled: true } }, optional), OPEN);
+  assert.deepEqual(run({ "notes-mcp": { ...lb, enabled: false } }, optional), []);
+  assert.deepEqual(run({ web: lb }, "dependencies:\n  - name: notes-mcp\n    alias: web\n"), OPEN);
+  // The finding says which archive, which file in it and which line.
+  const r = auditFiles(around(tgz(files(lb))));
+  assert.deepEqual(r.findings.map((f) => [f.check, f.file, f.line]), [["no-auth-exposed", `${NAME}!/templates/service.yaml`, 6], ["service-open", `${NAME}!/templates/service.yaml`, 6]]);
+  assert.deepEqual(r.audited.map((a) => a.file), [`${NAME}!/templates/deployment.yaml`]);
+  assert.deepEqual(r.unread, []);
+});
+
+test("helm: a packed chart can hold others, and long names in every form that tar has", () => {
+  const inner = Object.entries(files(lb));
+  const within = (name: string, archive: Buffer): Buffer => tgz([{ name: "outer/Chart.yaml", data: "apiVersion: v2\nname: outer\nversion: 1.0.0\n" }, { name: `outer/charts/${name}`, data: archive }]);
+  assert.deepEqual(checks(auditFiles(around(within("notes-mcp-0.1.0.tgz", tgz(files(lb)))))), OPEN);
+  const folder = tgz([{ name: "outer/Chart.yaml", data: "apiVersion: v2\nname: outer\nversion: 1.0.0\n" }, ...inner.map(([k, data]) => ({ name: `outer/charts/${k}`, data }))]);
+  assert.deepEqual(checks(auditFiles(around(folder))), OPEN);
+  const long = `notes-mcp/templates/${"d".repeat(60)}/${"e".repeat(60)}/service.yaml`;
+  const rest = inner.filter(([k]) => !k.endsWith("service.yaml")).map(([name, data]) => ({ name, data }));
+  const record = (text: string): string => {
+    let n = text.length + 3;
+    while (`${n} ${text}\n`.length !== n) n++;
+    return `${n} ${text}\n`;
+  };
+  const service = SERVICE.replace("{{ .Values.service.type }}", "LoadBalancer");
+  const forms: TarEntry[][] = [
+    [{ name: "././@LongLink", type: "L", data: `${long}\0` }, { name: long.slice(0, 100), data: service }],
+    [{ name: "PaxHeaders/service.yaml", type: "x", data: record("mtime=1.5") + record(`path=${long}`) }, { name: "short", data: service }],
+    [{ name: `${"e".repeat(60)}/service.yaml`, prefix: `notes-mcp/templates/${"d".repeat(60)}`, data: service }],
+    [{ name: "notes-mcp\\templates\\service.yaml", data: service }],
+    [{ name: "pax_global_header", type: "g", data: record("comment=x") }, { name: "notes-mcp/templates/", type: "5" }, { name: "notes-mcp/./templates//service.yaml", data: service }]
+  ];
+  for (const [i, form] of forms.entries()) assert.deepEqual(checks(auditFiles(around(tgz([...rest, ...form])))), OPEN, `form ${i}`);
+});
+
+test("helm: a template that comes from a packed library chart is filled in", () => {
+  const library = tgz({ "library/Chart.yaml": "apiVersion: v2\nname: library\ntype: library\nversion: 1.0.0\n", "library/templates/_auth.tpl": '{{- define "library.auth" -}}{{ if .Values.auth.enabled }}on{{ end }}{{- end }}' });
+  const deployment = DEPLOYMENT.replace("{{- if .Values.auth.enabled }}", '{{- if eq (include "library.auth" .) "on" }}');
+  const run = (values: Values) => checks(auditFiles({ ...chart({ ...lb, ...values }, { "chart/templates/deployment.yaml": deployment }), "chart/charts/library-1.0.0.tgz": library }));
+  // Without the library this was only a hint.
+  assert.deepEqual(run({}), OPEN);
+  assert.deepEqual(run({ auth: { enabled: true, secret: "notes" } }), ["service-open:medium"]);
+});
+
+test("helm: a packed chart that is not used, is there as a folder too, or has nothing to do with MCP is left alone", () => {
+  const twice = auditFiles({ ...around(tgz(files(lb))), ...Object.fromEntries(Object.entries(files(lb)).map(([k, v]) => [`all/charts/${k}`, v])) });
+  assert.deepEqual(checks(twice), OPEN);
+  assert.ok(twice.findings.every((f) => f.file.startsWith("all/charts/notes-mcp/")));
+  // Helm passes over names like these.
+  assert.deepEqual(checks(auditFiles({ ...around(Buffer.alloc(0)), [NAME]: "", "all/charts/_notes-mcp-0.1.0.tgz": tgz(files(lb)) })).length, 0);
+  const website = tgz(Object.fromEntries(Object.entries(files(lb)).map(([k, v]) => [k, v.replaceAll("notes-mcp", "website")])));
+  const other = { "all/Chart.yaml": "apiVersion: v2\nname: everything\nversion: 0.1.0\n" };
+  assert.deepEqual(auditFiles({ ...other, "all/charts/website-0.1.0.tgz": website }).audited, []);
+  assert.deepEqual(auditFiles({ ...other, "all/charts/website-0.1.0.tgz": "broken" }).unread, []);
+  // An npm package is no chart, wherever it is.
+  assert.deepEqual(auditFiles({ "charts/notes-mcp-1.0.0.tgz": tgz({ "package/package.json": "{}" }) }).unread, []);
+});
+
+test("helm: a packed chart that cannot be read is named, and there is no score", () => {
+  const list = Object.entries(files(lb)).map(([name, data]): TarEntry => ({ name, data }));
+  const whole = tar(list);
+  const changed = Buffer.from(whole);
+  changed[3] ^= 1;
+  const cases: [string, Buffer, RegExp][] = [
+    ["no gzip", Buffer.from("no archive"), /not a gzip/],
+    ["cut short", tgz(files(lb)).subarray(0, 300), /damaged/],
+    ["cut between", zlib.gzipSync(whole.subarray(0, 700)), /damaged/],
+    ["checksum", zlib.gzipSync(changed), /damaged/],
+    ["twice", tgz([...list, list[1]]), /twice/],
+    ["outside", tgz([...list, { name: "notes-mcp/../../x.yaml", data: "a" }]), /outside/],
+    ["no chart", tgz({ "package/package.json": "{}" }), /no Chart\.yaml/],
+    ["huge", tgz([...list, { name: "notes-mcp/big.bin", data: Buffer.alloc(80 * 1024 * 1024) }]), /larger than/],
+    ["large template", tgz([...list, { name: "notes-mcp/templates/big.yaml", data: Buffer.alloc(3 * 1024 * 1024, "# a\n") }]), /too large/]
+  ];
+  for (const [about, archive, why] of cases) {
+    const r = auditFiles(around(archive));
+    assert.equal(r.summary.grade, "N/A", about);
+    assert.match(r.unread.map((u) => `${u.file}: ${u.reason}`).join("\n"), why, about);
+    assert.ok(r.unread[0]?.file.startsWith(NAME), about);
+  }
+  // A link in an archive is not followed, and is no reason to stop.
+  assert.deepEqual(checks(auditFiles(around(tgz([...list, { name: "notes-mcp/templates/x.yaml", type: "2" }])))), OPEN);
+});
+
+test("helm: archives made to grow are read in bounded time", () => {
+  const start = Date.now();
+  const bomb = tgz([{ name: "a-mcp/Chart.yaml", data: "name: a-mcp\nversion: 1.0.0\n" }, { name: "a-mcp/x", data: Buffer.alloc(60 * 1024 * 1024) }]);
+  auditFiles({ ...around(bomb), ...Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`all/charts/a-mcp-${i}.tgz`, bomb])) });
+  // One that holds others that hold others.
+  let nested = bomb;
+  for (let i = 0; i < 8; i++) nested = tgz([{ name: "n-mcp/Chart.yaml", data: "name: n-mcp\nversion: 1.0.0\n" }, ...[0, 1, 2].map((k) => ({ name: `n-mcp/charts/${k}.tgz`, data: nested }))]);
+  auditFiles(around(nested));
+  auditFiles(around(tgz(Array.from({ length: 60_000 }, (_, i) => ({ name: `n-mcp/templates/${i}.yaml`, data: "a" })))));
+  assert.ok(Date.now() - start < 20_000, `${Date.now() - start} ms`);
 });

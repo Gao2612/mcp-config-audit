@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { append } from "./append.js";
 import { type Dict, fromPlain, overlay, type Part, type Rendered, Templates, UNKNOWN, type Value } from "./gotemplate.js";
@@ -15,7 +14,9 @@ const WHOLE_LINE = new RegExp(`^([ \\t]*)${UNKNOWN}[ \\t]*$`, "gm");
 /** What reading a chart needs from the audit: the text of a file that may be read, and the names in a folder. */
 export interface Reader {
   text(file: string): string | undefined;
-  list(dir: string): fs.Dirent[];
+  list(dir: string): { name: string; isDirectory(): boolean }[];
+  /** Makes the files of a packed chart readable below `<file>!`, or says why not. */
+  open(file: string): string | undefined;
   relative(file: string): string;
   excluded(file: string): boolean;
 }
@@ -24,6 +25,7 @@ interface Chart {
   dir: string;
   /** What it is called in the values of the chart around it. */
   name: string;
+  version: string | undefined;
   about: TNode | undefined;
   values: Value;
   templates: { file: string; text: string }[];
@@ -134,13 +136,28 @@ function load(dir: string, read: Reader, budget: { files: number; charts: number
     }
   };
   visit(path.join(dir, "templates"), 0);
-  const parts = read.list(path.join(dir, "charts")).flatMap((e) => (e.isDirectory() ? (load(path.join(dir, "charts", e.name), read, budget, depth + 1) ?? []) : []));
+  const parts: Chart[] = [];
+  // Folders first, because an archive beside one is usually where it was unpacked from.
+  const inside = read.list(path.join(dir, "charts")).filter((e) => !/^[._]/.test(e.name));
+  for (const e of [...inside.filter((x) => x.isDirectory()), ...inside.filter((x) => !x.isDirectory() && x.name.endsWith(".tgz"))]) {
+    const at = path.join(dir, "charts", e.name);
+    if (e.isDirectory()) {
+      const part = load(at, read, budget, depth + 1);
+      if (part) parts.push(part);
+      continue;
+    }
+    if (read.excluded(at)) continue;
+    const problem = budget.charts > 0 && depth < 5 ? read.open(at) : "more charts than are read";
+    const part = problem === undefined ? load(`${at}!`, read, budget, depth + 1) : undefined;
+    if (!part) missed.push({ file: at, reason: `the packed chart could not be read: ${problem ?? "its Chart.yaml is too large"}` });
+    else if (!parts.some((p) => p.name === part.name && p.version === part.version)) parts.push(part);
+  }
   // The same part can be used twice under two names; what counts is what the first one is called.
   for (const p of parts) {
     const entry = items(get(root, "dependencies")).find((d) => str(get(d, "name")) === p.name);
     p.name = str(get(entry, "alias")) ?? p.name;
   }
-  return { dir, name: str(get(root, "name")) ?? path.basename(dir), about: root, values: given ? fromPlain(toPlain(given)) : new Map(), templates, parts, missed };
+  return { dir, name: str(get(root, "name")) ?? path.basename(dir), version: str(get(root, "version")), about: root, values: given ? fromPlain(toPlain(given)) : new Map(), templates, parts, missed };
 }
 
 function toPlain(n: TNode): unknown {
@@ -149,7 +166,7 @@ function toPlain(n: TNode): unknown {
 }
 
 function mentionsMcp(c: Chart, read: Reader): boolean {
-  return /mcp/i.test(c.name) || c.templates.some((t) => /mcp/i.test(t.text)) || /mcp/i.test(read.text(path.join(c.dir, "values.yaml")) ?? "") || c.parts.some((p) => mentionsMcp(p, read));
+  return /mcp/i.test(c.name) || c.missed.some((m) => /mcp/i.test(path.basename(m.file))) || c.templates.some((t) => /mcp/i.test(t.text)) || /mcp/i.test(read.text(path.join(c.dir, "values.yaml")) ?? "") || c.parts.some((p) => mentionsMcp(p, read));
 }
 
 /** `condition: database.enabled` leaves a part out when that value is false. */

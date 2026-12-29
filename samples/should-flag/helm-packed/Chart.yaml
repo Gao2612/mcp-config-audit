@@ -1,0 +1,8 @@
+apiVersion: v2
+name: workspace
+description: Notes and what belongs to them
+version: 1.0.0
+dependencies:
+  - name: notes-mcp
+    version: 0.1.0
+    repository: https://charts.example

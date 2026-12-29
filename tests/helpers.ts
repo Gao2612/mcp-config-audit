@@ -76,3 +76,35 @@ export function zip(entries: Record<string, Entry["data"]> | Entry[]): Buffer {
   end.writeUInt32LE(at, 16);
   return Buffer.concat([...body, ...index, end]);
 }
+
+export interface TarEntry {
+  name: string;
+  data?: string | Buffer;
+  /** `0` a file, `2` a link, `5` a folder, `x` more about the next one. */
+  type?: string;
+  prefix?: string;
+}
+
+/** What `tar` writes, not packed yet. */
+export function tar(entries: Record<string, string | Buffer> | TarEntry[]): Buffer {
+  const list: TarEntry[] = Array.isArray(entries) ? entries : Object.entries(entries).map(([name, data]) => ({ name, data }));
+  const out: Buffer[] = [];
+  for (const e of list) {
+    const data = Buffer.from(e.data ?? "");
+    const head = Buffer.alloc(512);
+    head.write(e.name, 0, 100);
+    head.write("0000644\0", 100);
+    head.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124);
+    head.write("        ", 148);
+    head.write(e.type ?? "0", 156);
+    head.write("ustar\x0000", 257);
+    head.write(e.prefix ?? "", 345, 155);
+    head.write(`${head.reduce((a, b) => a + b, 0).toString(8).padStart(6, "0")}\0 `, 148);
+    out.push(head, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+  }
+  return Buffer.concat([...out, Buffer.alloc(1024)]);
+}
+
+export function tgz(entries: Record<string, string | Buffer> | TarEntry[]): Buffer {
+  return zlib.gzipSync(tar(entries));
+}
