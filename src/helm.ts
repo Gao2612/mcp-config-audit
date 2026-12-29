@@ -1,13 +1,15 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { append } from "./append.js";
-import { type Dict, fromPlain, overlay, type Part, type Rendered, Templates, UNKNOWN, type Value } from "./gotemplate.js";
+import { type Dict, fitsVersion, fromPlain, overlay, type Part, type Rendered, Templates, UNKNOWN, type Value } from "./gotemplate.js";
 import { type KubeObject, kubeObjects } from "./kubernetes.js";
 import { get, items, makeDoc, parseYaml, str, type TextDoc, type TNode } from "./tree.js";
 import type { SkippedFile } from "./types.js";
 
 const MAX_FILES = 2000;
 const MAX_CHARTS = 100;
+/** Charts within charts, each counted as often as it is used. */
+const MAX_USES = 300;
 /** In how many ways a chart is filled in when it holds several charts of one name. */
 const MAX_WAYS = 8;
 /** Text of all templates of a chart together. */
@@ -26,14 +28,23 @@ export interface Reader {
 
 interface Chart {
   dir: string;
+  /** What it calls itself. */
+  own: string;
+  version: string | undefined;
   /** What it is called in the values of the chart around it. */
   name: string;
   about: TNode | undefined;
+  /** What it says about the charts inside it. */
+  wanted: TNode[];
   values: Value;
   templates: { file: string; text: string }[];
   parts: Chart[];
   /** Others of the same name in the same folder. Helm goes through them in no fixed order, and the one it takes wins. */
   rivals: Chart[];
+  /** How many charts it stands for, with all that is in it. */
+  uses: number;
+  /** Something in it is about MCP. */
+  mcp: boolean;
   /** What it says, whatever it is packed in. */
   print: string;
   /** Files that belong to it and could not be read. */
@@ -65,7 +76,7 @@ export function chartObjects(dir: string, read: Reader, unread: SkippedFile[]): 
   const budget = { files: MAX_FILES, charts: MAX_CHARTS, text: MAX_TEXT };
   const chart = load(dir, read, budget, 0);
   const rivals = new Map<string, string>();
-  if (!chart || !mentionsMcp(chart, read)) return { ways: [], rivals };
+  if (!chart || !chart.mcp) return { ways: [], rivals };
   const said = new Set<string>();
   const report = (file: string, reason: string): void => {
     const known = `${file}|${reason}`;
@@ -103,6 +114,7 @@ function fillIn(chart: Chart, read: Reader, report: (file: string, reason: strin
   const failed = (file: string, e: unknown): void => {
     report(file, `the template could not be filled in: ${e instanceof Error ? e.message.split("\n")[0].replace(/[^\x20-\x7e]/g, "?").slice(0, 200) : "unknown error"}`);
   };
+  const known = new Map<string, Part[]>();
   const plan = (c: Chart, given: Value, globals: Value, inside: string): void => {
     const values = overlay(c.values, given);
     const all = new Map(asDict(values));
@@ -110,10 +122,14 @@ function fillIn(chart: Chart, read: Reader, report: (file: string, reason: strin
     for (const part of c.parts) all.set(part.name, overlay(part.values, all.get(part.name)));
     const base = `${inside}${c.name}`;
     // What a part defines can be replaced by the chart around it, which is read after it.
-    for (const part of c.parts) if (isOn(c.about, part, all)) plan(part, all.get(part.name), all.get("global"), `${base}/charts/`);
+    for (const part of c.parts) if (isOn(c, part, all)) plan(part, all.get(part.name), all.get("global"), `${base}/charts/`);
+    // A library chart is there for what its files define, and those start with `_`.
+    const library = str(get(c.about, "type")) === "library";
     for (const t of c.templates) {
+      if (library && !path.basename(t.file).startsWith("_")) continue;
       try {
-        const parts = engine.read(t.text);
+        const parts = known.get(t.file) ?? engine.read(t.text);
+        known.set(t.file, parts);
         const name = `${base}/templates/${path.relative(path.join(c.dir, "templates"), t.file).split(path.sep).join("/")}`;
         engine.defined.set(name, parts);
         if (!/^_|\.tpl$|\.txt$/i.test(path.basename(t.file))) files.push({ file: t.file, chart: c, data: root(c, all, base, name, read), parts });
@@ -139,7 +155,8 @@ function fillIn(chart: Chart, read: Reader, report: (file: string, reason: strin
       const parsed = parseYaml(read.relative(f.file), known);
       if (parsed.error) throw new Error(parsed.error);
       const doc = placed(parsed.doc, filled, makeDoc(read.relative(f.file), text));
-      append(out, kubeObjects(doc, parsed.roots.map(named)));
+      const { name, own } = f.chart;
+      append(out, kubeObjects(doc, parsed.roots.map(named)).map((o) => (name === own || name.length > 200 ? o : { ...o, alias: { name, of: own } })));
     } catch (e) {
       failed(f.file, e);
     }
@@ -193,15 +210,25 @@ function load(dir: string, read: Reader, budget: { files: number; charts: number
     if (!part) missed.push({ file: at, reason: `the packed chart could not be read: ${problem ?? "its Chart.yaml is too large"}` });
     else found.push(part);
   }
-  // The same part can be used twice under two names; what counts is what the first one is called.
+  // Where charts of the first version say it. Helm still goes by it, whatever the version.
+  const older = read.text(path.join(dir, "requirements.yaml"));
+  const wanted = items(get(older === undefined ? root : parseYaml("", older).roots[0], "dependencies"));
   const parts = new Map<string, Chart>();
-  for (const p of found) {
-    const entry = items(get(root, "dependencies")).find((d) => str(get(d, "name")) === p.name);
-    p.name = str(get(entry, "alias")) ?? p.name;
-    const first = parts.get(p.name);
-    if (!first) parts.set(p.name, p);
-    else if (![first, ...first.rivals].some((x) => x.print === p.print)) first.rivals.push(p);
-  }
+  let uses = 1;
+  const use = (part: Chart, name: string): void => {
+    const first = parts.get(name);
+    if (first && [first, ...first.rivals].some((x) => x.print === part.print)) return;
+    if ((uses += part.uses) > MAX_USES) {
+      if (!missed.some((m) => m.file === dir)) missed.push({ file: dir, reason: "charts are used in each other more often than is followed" });
+      return;
+    }
+    if (first) first.rivals.push({ ...part, name, rivals: [] });
+    else parts.set(name, { ...part, name, rivals: [] });
+  };
+  // One that is not asked for is installed under its own name, any other once for every time it is asked for.
+  const fits = (part: Chart, d: TNode): boolean => str(get(d, "name")) === part.name && (part.version === undefined || fitsVersion(str(get(d, "version")) ?? "", part.version) !== false);
+  for (const part of found) if (!wanted.some((d) => fits(part, d))) use(part, part.name);
+  for (const d of wanted) for (const part of found) if (fits(part, d)) use(part, str(get(d, "alias")) || part.name);
   const inner = [...parts.values()];
   const lines = (text: string): string => text.replace(/\r\n?/g, "\n").trimEnd();
   const print = crypto.createHash("sha256").update(
@@ -214,7 +241,9 @@ function load(dir: string, read: Reader, budget: { files: number; charts: number
       missed.length > 0 || templates.some((t) => /\.Files\b/.test(t.text)) ? dir : ""
     ])
   );
-  return { dir, name: str(get(root, "name")) ?? path.basename(dir), about: root, values: given ? fromPlain(toPlain(given)) : new Map(), templates, parts: inner, rivals: [], print: print.digest("hex"), missed };
+  const name = str(get(root, "name")) ?? path.basename(dir);
+  const mcp = [name, values ?? "", ...missed.map((m) => path.basename(m.file)), ...templates.map((t) => t.text)].some((t) => /mcp/i.test(t)) || inner.some((p) => [p, ...p.rivals].some((x) => x.mcp || /mcp/i.test(x.name)));
+  return { dir, name, own: name, version: str(get(root, "version")), wanted, uses: Math.min(uses, MAX_USES), mcp, about: root, values: given ? fromPlain(toPlain(given)) : new Map(), templates, parts: inner, rivals: [], print: print.digest("hex"), missed };
 }
 
 /** The same for two files that differ in order, comments and quotes only. */
@@ -228,24 +257,22 @@ function toPlain(n: TNode): unknown {
   return n.kind === "array" ? n.items.map(toPlain) : new Map(n.props.map((p) => [p.key, toPlain(p.value)]));
 }
 
-function mentionsMcp(c: Chart, read: Reader): boolean {
-  return /mcp/i.test(c.name) || c.missed.some((m) => /mcp/i.test(path.basename(m.file))) || c.templates.some((t) => /mcp/i.test(t.text)) || /mcp/i.test(read.text(path.join(c.dir, "values.yaml")) ?? "") || c.parts.some((p) => [p, ...p.rivals].some((x) => mentionsMcp(x, read)));
-}
-
-/** `condition: database.enabled` leaves a part out when that value is false. */
-function isOn(about: TNode | undefined, part: Chart, values: Value): boolean {
-  const entry = items(get(about, "dependencies")).find((d) => (str(get(d, "alias")) ?? str(get(d, "name"))) === part.name);
+/** `condition: database.enabled` leaves a part out when that value is false, and so do `tags` that are all off. */
+function isOn(chart: Chart, part: Chart, values: Value): boolean {
+  const entry = chart.wanted.find((d) => (str(get(d, "alias")) || str(get(d, "name"))) === part.name);
+  const at = (path: string): Value => path.split(".").reduce<Value>((v, key) => (v instanceof Map ? v.get(key) : undefined), values);
   for (const one of (str(get(entry, "condition")) ?? "").split(",")) {
-    let v = values;
-    for (const key of one.trim().split(".")) v = v instanceof Map ? v.get(key) : undefined;
+    const v = at(one.trim());
     if (typeof v === "boolean") return v;
   }
-  return true;
+  const tags = items(get(entry, "tags")).map((t) => at(`tags.${str(t)}`)).filter((v) => typeof v === "boolean");
+  return tags.length === 0 || tags.includes(true);
 }
 
 /** The names that `helm template` uses where the one who installs it has not said anything. */
 function root(c: Chart, values: Value, base: string, template: string, read: Reader): Value {
   const about = c.about ? fromPlain(toPlain(c.about)) : new Map();
+  asDict(about).set("name", c.name);
   const chart: Dict = new Map([...asDict(about)].map(([k, v]) => [k === "apiVersion" ? "APIVersion" : k[0]?.toUpperCase() + k.slice(1), v]));
   const later = (): Value => UNKNOWN;
   const file = (name: Value): Value => {

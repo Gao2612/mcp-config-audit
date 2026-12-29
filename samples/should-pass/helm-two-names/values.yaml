@@ -1,0 +1,8 @@
+reader:
+  auth:
+    secretName: notes-reader
+writer:
+  auth:
+    secretName: notes-writer
+  service:
+    type: ClusterIP

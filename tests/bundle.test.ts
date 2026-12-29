@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import test from "node:test";
 import { audit } from "../src/audit.js";
+import { formatJson, formatSarif, formatText } from "../src/report.js";
 import { auditFiles, checks, type Entry, mcp, project, zip } from "./helpers.js";
 
 const bundle = (config: object) => checks(auditFiles({ "manifest.json": { manifest_version: "0.3", name: "notes", description: "Notes", server: { type: "node", entry_point: "index.js", mcp_config: config } } }));
@@ -173,4 +175,62 @@ test("unpacked bundles: in a source tree the manifest is one of several ways to 
   // Files that no one loads by itself are judged as before, and so is a folder with another manifest.
   assert.deepEqual(checks(auditFiles({ "manifest.json": files["manifest.json"], ".env.example": "AUTH_ENABLED=false\n" })), ["auth-disabled:medium"]);
   assert.deepEqual(checks(auditFiles({ "package.json": { dependencies: { "@modelcontextprotocol/sdk": "1" } }, "manifest.json": { manifest_version: 3, name: "a browser extension" }, ".env": "AUTH_ENABLED=false\n" })), ["auth-disabled:medium"]);
+});
+
+/** Made for this run and used for nothing. */
+const pair = crypto.generateKeyPairSync("rsa", { modulusLength: 1024 });
+const PEM = pair.privateKey.export({ type: "pkcs1", format: "pem" }) as string;
+const SHORT = crypto.generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+const LOCKED = pair.privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "x" }) as string;
+const PUBLIC = pair.publicKey.export({ type: "spki", format: "pem" }) as string;
+/** The start of an OpenSSH key says which cipher it is locked with. */
+const openssh = (cipher: string) => {
+  const field = (s: string) => Buffer.concat([Buffer.from([0, 0, 0, s.length]), Buffer.from(s)]);
+  const body = Buffer.concat([Buffer.from("openssh-key-v1\0"), field(cipher), crypto.createHash("sha512").update("not a key").digest(), crypto.createHash("sha512").update("either").digest()]).toString("base64");
+  return `-----BEGIN OPENSSH PRIVATE KEY-----\n${body.replace(/(.{70})/g, "$1\n")}\n-----END OPENSSH PRIVATE KEY-----\n`;
+};
+
+test("packed bundles: a private key goes to everyone who installs it", () => {
+  const r = packed({ "server/signing.pem": `# mine\n${PEM}` });
+  assert.deepEqual(r.findings.map((f) => [f.check, f.severity, f.file, f.line, f.evidence]), [["secret-literal", "high", "notes.mcpb!/server/signing.pem", 2, "RSA private key"]]);
+  for (const line of PEM.split("\n").slice(1, 4)) for (const report of [formatText(r), formatJson(r), formatSarif(r)]) assert.ok(!report.includes(line.slice(0, 12)));
+  for (const [name, key] of [["id_ed25519", openssh("none")], [".ssh/id_rsa", PEM], ["AuthKey_ABC.p8", SHORT], ["certs/server.key", SHORT.replaceAll("\n", "\r\n")], ["both.pem", PUBLIC + PEM]]) assert.deepEqual(checks(packed({ [name]: key })), ["secret-literal:high"], name);
+  // In a folder for tests it is likely one that was made for them.
+  assert.deepEqual(checks(packed({ "test/fixtures/server.key": PEM })), ["secret-literal:medium"]);
+  // Locked with a passphrase it is of little use to others.
+  for (const key of [LOCKED, openssh("aes256-ctr"), PEM.replace("-----\n", "-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n")]) assert.deepEqual(checks(packed({ "signing.pem": key })), ["secret-literal:low"]);
+});
+
+test("packed bundles: an .npmrc with a token is reported", () => {
+  const token = `npm_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+  const r = packed({ ".npmrc": `registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${token}\n` });
+  assert.deepEqual(r.findings.map((f) => [f.check, f.severity, f.file, f.line]), [["secret-literal", "high", "notes.mcpb!/.npmrc", 2]]);
+  assert.ok(!formatJson(r).includes(token.slice(5)));
+  for (const line of ["//npm.example/:_password=cTdadDJMbVg5dktjNFJiTjhzV2RQMw==", "_auth = bm90ZXM6cTdadDJMbVg5dktjNFJiTjhz", '//npm.example/:_authToken="q7Zt2LmX9vKc4RbN8sWdP3"']) assert.equal(packed({ "server/.npmrc": line }).findings.length, 1, line);
+});
+
+test("packed bundles: files that only look like a credential are fine", () => {
+  const files: [string, string | Buffer][] = [
+    [".npmrc", "registry=https://registry.npmjs.org/\nsave-exact=true\n"],
+    [".npmrc", "//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n"],
+    [".npmrc", "; //registry.npmjs.org/:_authToken=q7Zt2LmX9vKc4RbN8sWdP3\n# _auth=bm90ZXM6cTdadDJMbVg5dktjNFJiTjhz\n"],
+    ["ca.pem", PUBLIC],
+    ["id_rsa.pub", "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQ notes"],
+    ["example.pem", "-----BEGIN PRIVATE KEY-----\nyour key goes here\n-----END PRIVATE KEY-----\n"],
+    ["example.key", `-----BEGIN PRIVATE KEY-----\n${"A".repeat(200)}\n-----END PRIVATE KEY-----\n`],
+    ["talk.key", Buffer.alloc(3 * 1024 * 1024, 7)],
+    ["en.key", "greeting=hello\n"],
+    ["docs/keys.md", PEM],
+    ["node_modules/https-proxy/test/server.key", PEM],
+    ["node_modules/x/.npmrc", "_auth=bm90ZXM6cTdadDJMbVg5dktjNFJiTjhz"]
+  ];
+  for (const [name, text] of files) {
+    const r = packed({ [name]: text });
+    assert.deepEqual([checks(r), r.unread], [[], []], `${name} ${String(text).slice(0, 40)}`);
+  }
+  // Python packages lie in any folder, next to what says that they were installed.
+  const python = { "server/lib/tornado-6.4.dist-info/METADATA": "Name: tornado\n", "server/lib/tornado/test/test.key": PEM, "server/lib/tornado/.env": `GITHUB_TOKEN=${KEY}\n` };
+  assert.deepEqual(checks(packed(python)), []);
+  assert.deepEqual(checks(packed({ ...python, "server/lib/mine.key": PEM })), ["secret-literal:high"]);
+  assert.deepEqual(checks(audit({ target: project({ "notes.mcpb": zip({ "manifest.json": manifest(), "server.key": PEM }) }), exclude: ["*.key"] }) ), []);
 });

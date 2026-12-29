@@ -10,6 +10,8 @@ export interface KubeObject {
   node: TNode;
   /** Where the next object of the file starts. */
   end: number;
+  /** The chart it comes from is called something else here than it calls itself. */
+  alias?: { name: string; of: string };
 }
 
 interface Named extends KubeObject {
@@ -80,16 +82,18 @@ function words(node: TNode | undefined, doc: TextDoc): Arg[] {
 }
 
 function namesMcp(o: Named, container: TNode): boolean {
-  const name = str(get(container, "name")) ?? "";
+  // `notes-mcp` that is used under the name `public` is still what it was.
+  const real = (text: string): string => (o.alias ? text.replace(new RegExp(`(?<![A-Za-z\\d])${o.alias.name.replace(/[^A-Za-z\d]/g, "\\$&")}(?![A-Za-z\\d])`, "g"), () => o.alias?.of ?? "") : text);
+  const name = real(str(get(container, "name")) ?? "");
   // The image's own name, not the registry or the organization in front of it.
-  const image = (str(get(container, "image")) ?? "").replace(/@.*$/, "").replace(/^.*\/(?=[^/]*$)/, "");
+  const image = real(str(get(container, "image")) ?? "").replace(/@.*$/, "").replace(/^.*\/(?=[^/]*$)/, "");
   const line = [...items(get(container, "command")), ...items(get(container, "args"))].map(str).join(" ");
   // The database of an MCP server is often called `mcp-postgres`.
   if (/mcp/i.test(image)) return true;
   if (DATABASE.test(image) && !/mcp/i.test(line)) return false;
   if (/mcp/i.test(name)) return true;
   if (INFRASTRUCTURE.test(image) || INFRASTRUCTURE.test(name)) return false;
-  return /(?:^|[^a-z])mcp|mcp(?:[^a-z]|$)/i.test(`${o.name} ${line}`) || items(get(container, "env")).some((e) => MCP_VARIABLE.test(str(get(e, "name")) ?? ""));
+  return /(?:^|[^a-z])mcp|mcp(?:[^a-z]|$)/i.test(`${real(o.name)} ${line}`) || items(get(container, "env")).some((e) => MCP_VARIABLE.test(str(get(e, "name")) ?? ""));
 }
 
 function server(owner: Named, pod: Pod, container: TNode, world: World): ServerDecl {
@@ -133,7 +137,9 @@ function server(owner: Named, pod: Pod, container: TNode, world: World): ServerD
     if (host !== undefined && host !== "0") s.publishes.push({ address: str(get(p, "hostIP")), spec: `hostPort ${host}`, loc: at(p) });
   }
   append(s.publishes, world.doors(owner, pod, container));
-  s.clusterAdmin = world.fullRights(owner, str(get(pod.spec, "serviceAccountName", "serviceAccount")) ?? "default");
+  const rights = world.rightsOf(owner, str(get(pod.spec, "serviceAccountName", "serviceAccount")) ?? "default");
+  s.clusterAdmin = rights.everything;
+  s.clusterSecrets = rights.everything ? undefined : rights.secrets;
   s.dev = doc.file.split("/").slice(0, -1).some((part) => /^(?:tests?|testdata|testing|e2e|fixtures?|evals?|dev|local)$/i.test(part));
   return s;
 }
@@ -184,10 +190,14 @@ const INTERNAL_NOTE = /(?:^|[./-])(?:internal|scheme|load-balancer-type|load-bal
 class World {
   private readonly byName = new Map<string, Named>();
   private readonly services = new Map<string, Door[]>();
-  private readonly rights = new Map<string, Arg | undefined>();
+  private readonly rights = new Map<string, Rights>();
   private filled = 0;
   private readonly routes = new Map<string, { route: Named; signIn: boolean; internal: boolean }[]>();
-  private readonly bindings: Named[];
+  private readonly roles = new Map<string, keyof Rights | undefined>();
+  /** Who is given a role for the whole cluster: an account by name, every account, or all accounts of a namespace. */
+  private readonly holders = new Map<string, Holder[]>();
+  private readonly forAll: Holder[] = [];
+  private readonly forNamespace = new Map<string, Holder[]>();
   private readonly read = new Map<Named, Map<string, Setting>>();
 
   constructor(all: Named[]) {
@@ -203,7 +213,16 @@ class World {
         for (const name of backends(o.node)) push(this.routes, `${o.namespace}/${name}`, route);
       }
     }
-    this.bindings = all.filter((o) => o.kind === "ClusterRoleBinding");
+    for (const binding of all.filter((o) => o.kind === "ClusterRoleBinding")) {
+      for (const x of items(get(binding.node, "subjects"))) {
+        const who = str(get(x, "name")) ?? "";
+        const holder = { binding, namespace: str(get(x, "namespace")) ?? "" };
+        if (str(get(x, "kind")) === "ServiceAccount") push(this.holders, who, holder);
+        else if (str(get(x, "kind")) !== "Group") continue;
+        else if (/^system:(?:serviceaccounts|authenticated)$/.test(who)) this.forAll.push(holder);
+        else if (/^system:serviceaccounts:./.test(who)) push(this.forNamespace, who.slice(23), holder);
+      }
+    }
   }
 
   /** Two manifests without a namespace, or one with and one without, may well meet. */
@@ -264,33 +283,58 @@ class World {
     return near ? [...out, near] : out;
   }
 
-  /** Where the account it runs as is given every right in the cluster. */
-  fullRights(owner: Named, account: string): Arg | undefined {
+  /** What the account it runs as is allowed in the whole cluster. */
+  rightsOf(owner: Named, account: string): Rights {
     const key = `${owner.namespace}/${account}`;
-    if (!this.rights.has(key)) this.rights.set(key, this.findRights(owner, account));
-    return this.rights.get(key);
+    let found = this.rights.get(key);
+    if (!found) this.rights.set(key, (found = this.findRights(owner, account)));
+    return found;
   }
 
-  private findRights(owner: Named, account: string): Arg | undefined {
-    for (const o of this.bindings) {
+  private findRights(owner: Named, account: string): Rights {
+    const out: Rights = {};
+    const { namespace } = owner;
+    const mine = [...(this.holders.get(account) ?? []).filter((h) => h.namespace === "" || namespace === "" || h.namespace === namespace), ...this.forAll, ...(this.forNamespace.get(namespace) ?? [])];
+    for (const { binding: o } of mine) {
       const ref = get(o.node, "roleRef");
-      const kind = str(get(ref, "kind")) ?? "";
       const name = str(get(ref, "name")) ?? "";
-      const mine = items(get(o.node, "subjects")).some((x) => {
-        const space = str(get(x, "namespace")) ?? "";
-        const who = str(get(x, "name")) ?? "";
-        const near = space === "" || owner.namespace === "" || space === owner.namespace;
-        return str(get(x, "kind")) === "ServiceAccount" ? who === account && near : str(get(x, "kind")) === "Group" && /^system:(?:serviceaccounts|authenticated)$/.test(who);
-      });
-      if (!mine) continue;
+      const given = this.roleRights(str(get(ref, "kind")) ?? "", name);
+      if (given === undefined) continue;
       const loc = locOf(o.doc, ref ?? o.node);
-      if (name === "cluster-admin") return { value: `${o.kind} ${o.name} to cluster-admin`, loc };
-      const role = this.find(kind, "", name);
-      const every = (rule: TNode, key: string): boolean => items(get(rule, key)).some((x) => str(x) === "*");
-      if (role && items(get(role.node, "rules")).some((r) => every(r, "verbs") && every(r, "resources") && every(r, "apiGroups"))) return { value: `${o.kind} ${o.name} to ${name}, which allows everything`, loc };
+      if (given === "everything") return { everything: { value: `${o.kind} ${o.name} to ${name}${name === "cluster-admin" ? "" : ", which allows everything"}`, loc } };
+      out.secrets ??= { value: `${o.kind} ${o.name} to ${name}, which can read all Secrets`, loc };
     }
-    return undefined;
+    return out;
   }
+
+  private roleRights(kind: string, name: string): keyof Rights | undefined {
+    const key = `${kind}/${name}`;
+    if (!this.roles.has(key)) {
+      const role = this.find(kind, "", name);
+      const rules = items(get(role?.node, "rules"));
+      if (name === "cluster-admin" || rules.some((r) => ["verbs", "resources", "apiGroups"].every((k) => has(r, k, "*")))) this.roles.set(key, "everything");
+      // Kubernetes comes with these two.
+      else this.roles.set(key, (!role && (name === "admin" || name === "edit")) || rules.some(readsSecrets) ? "secrets" : undefined);
+    }
+    return this.roles.get(key);
+  }
+}
+
+interface Holder {
+  binding: Named;
+  namespace: string;
+}
+
+interface Rights {
+  everything?: Arg;
+  secrets?: Arg;
+}
+
+const has = (rule: TNode, key: string, ...any: string[]): boolean => items(get(rule, key)).some((x) => any.includes(str(x) ?? ""));
+
+/** Whether a rule of a role lets its holder read Secrets, and not only some that it names. */
+function readsSecrets(rule: TNode): boolean {
+  return has(rule, "apiGroups", "", "*") && has(rule, "resources", "secrets", "*") && has(rule, "verbs", "get", "list", "watch", "*") && items(get(rule, "resourceNames")).length === 0;
 }
 
 interface Door extends Named {

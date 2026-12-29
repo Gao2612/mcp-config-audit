@@ -1,0 +1,6 @@
+reader:
+  auth:
+    secretName: notes-reader
+writer:
+  service:
+    type: LoadBalancer

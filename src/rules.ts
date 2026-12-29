@@ -201,6 +201,7 @@ function scope(s: ServerDecl, add: Add): void {
   // Without its filter a container still has its own files and network, unlike a privileged one.
   for (const o of s.isolationOff) add("isolation-off", /unconfined|label/i.test(o.value) ? "medium" : "high", "high", o.loc, o.value);
   if (s.clusterAdmin) add("cluster-admin", "high", "high", s.clusterAdmin.loc, s.clusterAdmin.value);
+  if (s.clusterSecrets) add("cluster-secrets", "high", "high", s.clusterSecrets.loc, s.clusterSecrets.value);
   if (s.elevated) add("runs-as-root", "high", "high", s.elevated, "sudo");
 
   for (const x of s.settings) {
@@ -317,6 +318,7 @@ function defaults(s: ServerDecl, add: Add): void {
     if (/^(?:0|false)$/i.test(x.value ?? "") && x.key === "do_not_track") add("telemetry-on", "low", "medium", x.loc, evidence);
     else if (/^(?:\w+_)?(?:enable_)?(?:telemetry|analytics|tracking|usage_(?:stats|statistics|reporting)|crash_report(?:s|ing))(?:_enabled|_on)?$|(?:^|_)(?:disable|no)_(?:telemetry|analytics|tracking)$/.test(x.key) && toggle(x, /(?:^|_)(?:telemetry|analytics|tracking|usage_(?:stats|statistics|reporting)|crash_report(?:s|ing))(?=_|$)/, /./) === "on") add("telemetry-on", "low", "medium", x.loc, evidence);
   }
+  for (const k of s.privateKeys) add("secret-literal", k.locked ? "low" : k.forTests ? "medium" : "high", k.locked || k.forTests ? "low" : "high", k.loc, k.value);
   const withCredentials = s.settings.some((x) => /cors_(?:allow_)?credentials$/.test(x.key) && asBool(x) === true);
   for (const x of anyOrigin) add("cors-any", withCredentials ? "high" : "medium", "high", x.loc, `${showSetting(x.name, x.value)}${withCredentials ? ", with credentials allowed" : ""}`);
 

@@ -393,19 +393,31 @@ function pattern(re: Value): RegExp | undefined {
   }
 }
 
-/** `>=1.19-0`, `<1.30 || ^2.0`: only plain comparisons. */
-function fitsVersion(wanted: string, have: string): Value {
-  const parts = (v: string): number[] | undefined => /^\s*v?(\d+)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?/.exec(v)?.slice(1).map((x) => Number(x) || 0);
-  const mine = parts(have);
-  if (!mine || unsure(wanted)) return UNKNOWN;
+/** `>=1.19-0`, `^1.2 || 2.x`, compared as Helm does it. */
+export function fitsVersion(wanted: string, have: string): Value {
+  // The parts that are given: `1.2` and `1.2.x` stand for every `1.2` there is.
+  const parts = (v: string): number[] => {
+    const all = (/^v?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?/.exec(v) ?? []).slice(1);
+    const open = all.findIndex((x) => x === undefined || !/^\d/.test(x));
+    return (open < 0 ? all : all.slice(0, open)).map(Number);
+  };
+  const mine = parts(have.trim());
+  // Versions before a release have rules of their own.
+  if (mine.length === 0 || unsure(wanted) || /^v?[\d.]+-/.test(have.trim()) || /\s-\s/.test(wanted)) return UNKNOWN;
+  while (mine.length < 3) mine.push(0);
+  const order = (other: number[]): number => other.reduce((d, n, i) => d || mine[i] - n, 0);
   let known = true;
   const ok = wanted.split("||").some((all) =>
     (all.replace(/([<>=!^~])\s+/g, "$1").match(/[^\s,]+/g) ?? []).every((one) => {
-      const m = /^(>=|<=|>|<|=|!=|)(v?\d.*)$/.exec(one);
-      const other = m && parts(m[2]);
-      if (!other) return (known = false);
-      const d = mine[0] - other[0] || mine[1] - other[1] || mine[2] - other[2];
-      return m[1] === ">=" ? d >= 0 : m[1] === "<=" ? d <= 0 : m[1] === ">" ? d > 0 : m[1] === "<" ? d < 0 : m[1] === "!=" ? d !== 0 : d === 0;
+      const m = /^(>=|<=|>|<|=|!=|\^|~|)(v?\d.*|[xX*])$/.exec(one);
+      if (!m) return (known = false);
+      const other = parts(m[2]);
+      const near = order(other);
+      const exact = order([...other, 0, 0, 0].slice(0, 3));
+      // `^` holds the first part that is not zero, `~` the second.
+      const first = other.findIndex((n) => n !== 0);
+      const held = m[1] === "^" ? (first < 0 ? other.length : first + 1) : 2;
+      return m[1] === ">=" ? exact >= 0 : m[1] === "<=" ? near <= 0 : m[1] === ">" ? near > 0 : m[1] === "<" ? exact < 0 : m[1] === "!=" ? near !== 0 : m[1] === "^" || m[1] === "~" ? exact >= 0 && order(other.slice(0, held)) === 0 : near === 0;
     })
   );
   return known ? ok : UNKNOWN;

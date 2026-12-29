@@ -165,6 +165,14 @@ export const CHECKS = {
     falsePositive: "A test cluster that is thrown away.",
     remediation: "Bind a role with the few resources and verbs that the tools need, read-only where possible."
   },
+  "cluster-secrets": {
+    rule: "CA-003",
+    title: "Server can read every Secret in the Kubernetes cluster",
+    cwe: "CWE-250",
+    why: "Secrets hold the passwords, keys and service account tokens of every other application, so one wrong or injected tool call can hand all of them out, and with some of them the whole cluster.",
+    falsePositive: "The server is there to manage Secrets in every namespace and only administrators reach it.",
+    remediation: "List the resources that the tools need instead of `*`, and leave `secrets` out. Where some are needed, name them in `resourceNames` or use a Role in one namespace."
+  },
   "runs-as-root": {
     rule: "CA-003",
     title: "Server is started with sudo",
