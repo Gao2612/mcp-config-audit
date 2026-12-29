@@ -113,7 +113,38 @@ test("kubernetes: rights over the node and the cluster are reported", () => {
   assert.deepEqual(at(run, bind("view")), []);
   assert.deepEqual(at(run, bind("cluster-admin", "someone")), []);
   assert.deepEqual(at(run, bind("cluster-admin", "notes", "RoleBinding")), []);
-  assert.deepEqual(at(run, bind("all"), role([{ apiGroups: ["*"], resources: ["*"], verbs: ["get", "list"] }])), []);
+  assert.deepEqual(at(run, bind("all"), role([{ apiGroups: ["*"], resources: ["*"], verbs: ["get", "list"] }])), ["cluster-secrets:high"]);
+});
+
+test("kubernetes: an account that can read every Secret in the cluster is reported", () => {
+  const rbac = { apiVersion: "rbac.authorization.k8s.io/v1" };
+  const bind = (role: string, more: Json = {}): Json => ({ ...rbac, kind: "ClusterRoleBinding", metadata: { name: "b" }, roleRef: { kind: "ClusterRole", name: role }, subjects: [{ kind: "ServiceAccount", name: "notes", namespace: "tools" }], ...more });
+  const role = (...rules: Json[]): Json => ({ ...rbac, kind: "ClusterRole", metadata: { name: "reader" }, rules });
+  const pods = { apiGroups: [""], resources: ["pods", "pods/log"], verbs: ["get", "list", "watch"] };
+  const secrets = (more: Json = {}): Json => ({ apiGroups: [""], resources: ["configmaps", "secrets"], verbs: ["get", "list"], ...more });
+  const run = pod({}, { serviceAccountName: "notes" });
+  const got = (...rules: Json[]): string[] => at(run, bind("reader"), role(...rules));
+
+  for (const rule of [secrets(), secrets({ verbs: ["list"] }), secrets({ verbs: ["watch"] }), secrets({ verbs: ["*"] }), secrets({ resources: ["*"] }), secrets({ apiGroups: ["*"] }), secrets({ apiGroups: ["apps", ""] }), secrets({ resourceNames: [] })]) assert.deepEqual(got(pods, rule), ["cluster-secrets:high"], JSON.stringify(rule));
+  // Kubernetes comes with these two, and both can read Secrets.
+  for (const name of ["admin", "edit"]) assert.deepEqual(at(run, bind(name)), ["cluster-secrets:high"]);
+  const inTools = { ...run, metadata: { name: "notes", namespace: "tools" } };
+  for (const name of ["system:serviceaccounts", "system:serviceaccounts:tools"]) assert.deepEqual(at(inTools, bind("edit", { subjects: [{ kind: "Group", name }] })), ["cluster-secrets:high"]);
+  // One finding, for the most that it is allowed.
+  assert.deepEqual(at(run, bind("edit"), { ...bind("cluster-admin"), metadata: { name: "c" } }), ["cluster-admin:high"]);
+
+  for (const rule of [pods, secrets({ resourceNames: ["notes-token"] }), secrets({ verbs: ["create", "update", "patch", "delete"] }), secrets({ apiGroups: ["apps"] }), secrets({ apiGroups: ["external-secrets.io"], resources: ["*"] }), secrets({ resources: ["secrets/status", "externalsecrets"] }), secrets({ verbs: [] }), { nonResourceURLs: ["*"], verbs: ["*"] }]) assert.deepEqual(got(rule), [], JSON.stringify(rule));
+  // What one rule leaves out is not made up for by another.
+  assert.deepEqual(got(secrets({ verbs: ["create"] }), { ...pods, verbs: ["*"] }), []);
+  assert.deepEqual(at(run, bind("view")), []);
+  // A role of the chart by such a name says itself what it allows.
+  assert.deepEqual(at(run, bind("edit"), { ...role(pods), metadata: { name: "edit" } }), []);
+  assert.deepEqual(at(run, bind("edit", { subjects: [{ kind: "ServiceAccount", name: "backup", namespace: "tools" }] })), []);
+  assert.deepEqual(at(inTools, bind("edit", { subjects: [{ kind: "Group", name: "system:serviceaccounts:other" }] })), []);
+  // In its own namespace only.
+  assert.deepEqual(at(run, bind("reader", { kind: "RoleBinding", metadata: { name: "b", namespace: "tools" } }), role(secrets())), []);
+  // Nobody uses it.
+  assert.deepEqual(at(run, role(secrets())), []);
 });
 
 test("kubernetes: settings are followed into config maps and secrets", () => {

@@ -137,7 +137,9 @@ function server(owner: Named, pod: Pod, container: TNode, world: World): ServerD
     if (host !== undefined && host !== "0") s.publishes.push({ address: str(get(p, "hostIP")), spec: `hostPort ${host}`, loc: at(p) });
   }
   append(s.publishes, world.doors(owner, pod, container));
-  s.clusterAdmin = world.fullRights(owner, str(get(pod.spec, "serviceAccountName", "serviceAccount")) ?? "default");
+  const rights = world.rightsOf(owner, str(get(pod.spec, "serviceAccountName", "serviceAccount")) ?? "default");
+  s.clusterAdmin = rights.everything;
+  s.clusterSecrets = rights.everything ? undefined : rights.secrets;
   s.dev = doc.file.split("/").slice(0, -1).some((part) => /^(?:tests?|testdata|testing|e2e|fixtures?|evals?|dev|local)$/i.test(part));
   return s;
 }
@@ -188,7 +190,7 @@ const INTERNAL_NOTE = /(?:^|[./-])(?:internal|scheme|load-balancer-type|load-bal
 class World {
   private readonly byName = new Map<string, Named>();
   private readonly services = new Map<string, Door[]>();
-  private readonly rights = new Map<string, Arg | undefined>();
+  private readonly rights = new Map<string, Rights>();
   private filled = 0;
   private readonly routes = new Map<string, { route: Named; signIn: boolean; internal: boolean }[]>();
   private readonly bindings: Named[];
@@ -268,14 +270,16 @@ class World {
     return near ? [...out, near] : out;
   }
 
-  /** Where the account it runs as is given every right in the cluster. */
-  fullRights(owner: Named, account: string): Arg | undefined {
+  /** What the account it runs as is allowed in the whole cluster. */
+  rightsOf(owner: Named, account: string): Rights {
     const key = `${owner.namespace}/${account}`;
-    if (!this.rights.has(key)) this.rights.set(key, this.findRights(owner, account));
-    return this.rights.get(key);
+    let found = this.rights.get(key);
+    if (!found) this.rights.set(key, (found = this.findRights(owner, account)));
+    return found;
   }
 
-  private findRights(owner: Named, account: string): Arg | undefined {
+  private findRights(owner: Named, account: string): Rights {
+    const out: Rights = {};
     for (const o of this.bindings) {
       const ref = get(o.node, "roleRef");
       const kind = str(get(ref, "kind")) ?? "";
@@ -284,17 +288,32 @@ class World {
         const space = str(get(x, "namespace")) ?? "";
         const who = str(get(x, "name")) ?? "";
         const near = space === "" || owner.namespace === "" || space === owner.namespace;
-        return str(get(x, "kind")) === "ServiceAccount" ? who === account && near : str(get(x, "kind")) === "Group" && /^system:(?:serviceaccounts|authenticated)$/.test(who);
+        if (str(get(x, "kind")) === "ServiceAccount") return who === account && near;
+        return str(get(x, "kind")) === "Group" && (/^system:(?:serviceaccounts|authenticated)$/.test(who) || (owner.namespace !== "" && who === `system:serviceaccounts:${owner.namespace}`));
       });
       if (!mine) continue;
       const loc = locOf(o.doc, ref ?? o.node);
-      if (name === "cluster-admin") return { value: `${o.kind} ${o.name} to cluster-admin`, loc };
-      const role = this.find(kind, "", name);
-      const every = (rule: TNode, key: string): boolean => items(get(rule, key)).some((x) => str(x) === "*");
-      if (role && items(get(role.node, "rules")).some((r) => every(r, "verbs") && every(r, "resources") && every(r, "apiGroups"))) return { value: `${o.kind} ${o.name} to ${name}, which allows everything`, loc };
+      const rules = items(get(this.find(kind, "", name)?.node, "rules"));
+      if (name === "cluster-admin") out.everything = { value: `${o.kind} ${o.name} to cluster-admin`, loc };
+      else if (rules.some((r) => ["verbs", "resources", "apiGroups"].every((k) => has(r, k, "*")))) out.everything = { value: `${o.kind} ${o.name} to ${name}, which allows everything`, loc };
+      if (out.everything) return out;
+      const builtIn = (name === "admin" || name === "edit") && !this.find(kind, "", name);
+      if (builtIn || rules.some(readsSecrets)) out.secrets ??= { value: `${o.kind} ${o.name} to ${name}, which can read all Secrets`, loc };
     }
-    return undefined;
+    return out;
   }
+}
+
+interface Rights {
+  everything?: Arg;
+  secrets?: Arg;
+}
+
+const has = (rule: TNode, key: string, ...any: string[]): boolean => items(get(rule, key)).some((x) => any.includes(str(x) ?? ""));
+
+/** Whether a rule of a role lets its holder read Secrets, and not only some that it names. */
+function readsSecrets(rule: TNode): boolean {
+  return has(rule, "apiGroups", "", "*") && has(rule, "resources", "secrets", "*") && has(rule, "verbs", "get", "list", "watch", "*") && items(get(rule, "resourceNames")).length === 0;
 }
 
 interface Door extends Named {

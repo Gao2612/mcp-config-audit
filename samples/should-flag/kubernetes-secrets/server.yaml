@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cluster-mcp
+  namespace: tools
+spec:
+  selector:
+    matchLabels:
+      app: cluster-mcp
+  template:
+    metadata:
+      labels:
+        app: cluster-mcp
+    spec:
+      serviceAccountName: cluster-mcp
+      containers:
+        - name: cluster-mcp
+          image: registry.example/acme/cluster-mcp:1.2.0
+          args: ["--transport", "http", "--port", "8000"]

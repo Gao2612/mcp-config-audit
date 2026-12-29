@@ -29,7 +29,7 @@
 | :--- | :--- | :--- |
 | `CA-001` 鉴权缺失 | 连得上的人是不是都能调用工具？ | HTTP 端口敞开又没有 token、`REQUIRE_AUTH=false`、`DANGEROUSLY_OMIT_AUTH` |
 | `CA-002` 网络绑定过宽 | 本机用的服务，别的机器能不能连到？ | `--host 0.0.0.0`、`::`、`-p 8000:8000`、`--network host`、Kubernetes 的 LoadBalancer、旁边没设密码的 Redis |
-| `CA-003` 权限范围过大 | 给的权限是不是超出需要？ | `/` 或整个用户目录、Docker socket、`cluster-admin`、`ALLOWED_COMMANDS=*`、`autoApprove: ["*"]` |
+| `CA-003` 权限范围过大 | 给的权限是不是超出需要？ | `/` 或整个用户目录、Docker socket、`cluster-admin`、能读 Kubernetes 集群里的全部 Secret、`ALLOWED_COMMANDS=*`、`autoApprove: ["*"]` |
 | `CA-004` 可注入的工具描述 | 给模型看的文字是不是在操纵模型？ | “忽略之前的指令”、“不要告诉用户”、隐形字符、形近字母、base64 |
 | `CA-005` 危险默认值 | 有没有关掉保护，或把密钥写进文件？ | 变量、请求头和网址里的明文密钥、`CORS *`、关掉 CSRF 或证书校验、默认开遥测 |
 | `CA-006` 过度能力声明 | 要的能力，说明里解释得了吗？ | 删除工具标成只读、天气 server 带 shell 工具、启动命令会下载代码、开远程 shell 或往外传文件 |

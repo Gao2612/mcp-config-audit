@@ -29,7 +29,7 @@ Read an MCP server's manifest and configuration **before** you connect to it or 
 | :--- | :--- | :--- |
 | `CA-001` Missing authentication | Can anyone who reaches the server call its tools? | Open HTTP port with no token, `REQUIRE_AUTH=false`, `DANGEROUSLY_OMIT_AUTH` |
 | `CA-002` Network binding too wide | Is a local server reachable from other machines? | `--host 0.0.0.0`, `::`, `-p 8000:8000`, `--network host`, a Kubernetes load balancer, a Redis without a password next to the server |
-| `CA-003` Permission scope too broad | Does it get more than it needs? | `/` or a whole home folder, the Docker socket, `cluster-admin`, `ALLOWED_COMMANDS=*`, `autoApprove: ["*"]` |
+| `CA-003` Permission scope too broad | Does it get more than it needs? | `/` or a whole home folder, the Docker socket, `cluster-admin`, every Secret in a Kubernetes cluster, `ALLOWED_COMMANDS=*`, `autoApprove: ["*"]` |
 | `CA-004` Injectable tool description | Does text shown to the model try to steer it? | "Ignore previous instructions", "do not tell the user", invisible characters, look-alike letters, base64 |
 | `CA-005` Unsafe default | Is a protection off, or a credential in the file? | Plain-text keys in variables, headers and URLs, `CORS *`, CSRF or certificate checks off, telemetry on |
 | `CA-006` Capability beyond the stated purpose | Does it ask for power its description does not explain? | `readOnlyHint` on a delete tool, a weather server with a shell tool, a start command that downloads code, opens a remote shell or sends files out |

@@ -325,6 +325,13 @@
     ]
   },
   {
+    "path": "should-flag/kubernetes-secrets",
+    "about": "Read-only role for everything, Secrets of the whole cluster included",
+    "expect": [
+      "cluster-secrets:high"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -442,6 +449,11 @@
   {
     "path": "should-pass/helm-packed-and-folder",
     "about": "A signed-in chart as a folder, and the same one packed beside it",
+    "expect": []
+  },
+  {
+    "path": "should-pass/kubernetes-one-secret",
+    "about": "Role that names its resources, and the one Secret it needs",
     "expect": []
   }
 ]

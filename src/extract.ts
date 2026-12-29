@@ -30,6 +30,7 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     isolationOff: [],
     openStores: [],
     clusterAdmin: undefined,
+    clusterSecrets: undefined,
     elevated: undefined,
     hostNetwork: undefined,
     container: false,
