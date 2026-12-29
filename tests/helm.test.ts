@@ -407,3 +407,71 @@ test("helm: a packed chart that says the same as the folder adds nothing", () =>
   assert.equal(many.summary.grade, "N/A");
   assert.match(many.unread[0].reason, /charts of the same name/);
 });
+
+const TWICE = "dependencies:\n  - name: notes-mcp\n    alias: team\n  - name: notes-mcp\n    alias: public\n    condition: public.enabled\n";
+const found = (tree: Record<string, string | Buffer>) => auditFiles(tree).findings.map((f) => `${f.check}:${f.severity} ${f.evidence}`).sort();
+
+test("helm: a chart that is used under two names is audited with the values of each", () => {
+  const run = (parent: Values, about = TWICE) => found({ ...around(tgz(files()), parent, about) });
+  const open = (name: string) => [`no-auth-exposed:high Service release-name-${name} (LoadBalancer)`, `service-open:medium Service release-name-${name} (LoadBalancer)`];
+  const near = "no-auth-network:low Service release-name-";
+  // Closed under the first name, open under the second.
+  assert.deepEqual(run({ public: lb }).filter((f) => !f.startsWith("no-auth-network")), open("public"));
+  assert.deepEqual(run({ team: lb }).filter((f) => !f.startsWith("no-auth-network")), open("team"));
+  assert.deepEqual(run({ team: lb, public: lb }), [...open("public"), ...open("team")].sort());
+  // Each name has a condition of its own, and values under the chart's real name go nowhere.
+  assert.deepEqual(run({ public: { ...lb, enabled: false } }).filter((f) => !f.startsWith(near)), []);
+  assert.deepEqual(run({ "notes-mcp": lb }).filter((f) => !f.startsWith("no-auth-network")), []);
+  assert.deepEqual(run({ team: lb, public: { ...lb, auth: { enabled: true, secret: "notes" } } }), [...open("team"), open("public")[1]].sort());
+  // Under its own name and another one.
+  assert.deepEqual(run({ public: lb }, "dependencies:\n  - name: notes-mcp\n  - name: notes-mcp\n    alias: public\n").filter((f) => !f.startsWith("no-auth-network")), open("public"));
+  const r = auditFiles(around(tgz(files()), { public: lb }, TWICE));
+  assert.equal(r.summary.servers, 2);
+  assert.deepEqual([...new Set(r.findings.map((f) => f.file))], [`${NAME}!/templates/service.yaml`]);
+});
+
+test("helm: tags and the older requirements.yaml switch charts off as well", () => {
+  const closed = (tree: Record<string, string | Buffer>) => assert.deepEqual(checks(auditFiles(tree)), []);
+  const deps = (more: string) => `dependencies:\n  - name: notes-mcp\n    condition: notes-mcp.enabled\n    tags: [front, back]\n${more}`;
+  const run = (parent: Values) => around(tgz(files(lb)), parent, deps(""));
+  closed(run({ tags: { front: false } }));
+  closed(run({ tags: { front: false, back: false } }));
+  for (const parent of [{}, { tags: { front: true, back: false } }, { tags: { other: false } }, { tags: { front: false }, "notes-mcp": { enabled: true } }]) assert.deepEqual(checks(auditFiles(run(parent))), OPEN, JSON.stringify(parent));
+  // The first version of the format has a file of its own for this.
+  const older = (parent: Values, api = "v1") => ({ ...around(tgz(files()), parent), "all/Chart.yaml": `apiVersion: ${api}\nname: everything\nversion: 0.1.0\n`, "all/requirements.yaml": TWICE });
+  assert.deepEqual(found(older({ public: lb })).filter((f) => !f.startsWith("no-auth-network")).length, 2);
+  assert.deepEqual(found(older({ public: lb }, "v2")).filter((f) => !f.startsWith("no-auth-network")).length, 2);
+  assert.deepEqual(found(older({ public: { ...lb, enabled: false } })).filter((f) => !f.startsWith("no-auth-network")), []);
+});
+
+test("helm: a server is still one when its chart has another name", () => {
+  const with_ = (alias: string, more: Record<string, string> = {}) => auditFiles(around(tgz(files(lb, more)), {}, `dependencies:\n  - name: notes-mcp\n    alias: "${alias}"\n`));
+  assert.deepEqual(checks(with_("web")), OPEN);
+  // Only as a word of its own: the database next to it does not become a server.
+  const database = { "chart/templates/db.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: data\nspec:\n  hostNetwork: true\n  containers:\n    - { name: data, image: 'acme/cache:1' }\n" };
+  assert.equal(with_("a", database).summary.servers, 1);
+  for (const odd of ["(+", "\\\\", "[a-", "$&", "x".repeat(5000)]) assert.ok(with_(odd).summary.files > 0 || with_(odd).unread.length > 0 || odd.length > 200, odd);
+});
+
+test("helm: the version that a chart asks for says which one gets the name", () => {
+  const other = (values: Values) => tgz(files(values, { "chart/Chart.yaml": "apiVersion: v2\nname: notes-mcp\nversion: 2.0.0\n" }));
+  const about = (first: string, second: string) => `dependencies:\n  - name: notes-mcp\n    version: "${first}"\n    alias: old\n  - name: notes-mcp\n    version: "${second}"\n    alias: new\n`;
+  const run = (parent: Values, deps: string) => found({ ...around(tgz(files()), parent, deps), "all/charts/notes-mcp-2.0.0.tgz": other({}) }).filter((f) => !f.startsWith("no-auth-network"));
+  assert.deepEqual(run({ old: lb }, about("~0.1.0", "^2.0.0")), ["no-auth-exposed:high Service release-name-old (LoadBalancer)", "service-open:medium Service release-name-old (LoadBalancer)"]);
+  assert.deepEqual(run({ new: lb }, about("0.x", ">=2")), ["no-auth-exposed:high Service release-name-new (LoadBalancer)", "service-open:medium Service release-name-new (LoadBalancer)"]);
+  // One that nobody asks for is installed too, under its own name.
+  assert.deepEqual(run({ "notes-mcp": lb }, "dependencies:\n  - name: notes-mcp\n    version: 0.1.0\n    alias: old\n"), ["no-auth-exposed:high Service release-name-notes-mcp (LoadBalancer)", "service-open:medium Service release-name-notes-mcp (LoadBalancer)"]);
+  // A range that is not understood keeps nothing back.
+  assert.equal(run({ old: lb }, "dependencies:\n  - name: notes-mcp\n    version: 0.0.1 - 3\n    alias: old\n").length, 2);
+});
+
+test("helm: charts that take in each other's names many times over end in an answer", () => {
+  const names = (n: number) => `dependencies:\n${Array.from({ length: n }, (_, i) => `  - name: inner\n    alias: a${i}\n`).join("")}`;
+  const tree: Record<string, string> = {};
+  for (let depth = 0, dir = "mcp/"; depth < 5; depth++, dir += "charts/inner/") Object.assign(tree, { [`${dir}Chart.yaml`]: `apiVersion: v2\nname: ${depth === 0 ? "all-mcp" : "inner"}\nversion: 1.0.0\n${names(100)}`, [`${dir}templates/x.yaml`]: "kind: X\n" });
+  const start = Date.now();
+  const r = auditFiles(tree);
+  assert.ok(Date.now() - start < 10_000, `${Date.now() - start} ms`);
+  assert.equal(r.summary.grade, "N/A");
+  assert.match(r.unread[0].reason, /more often than/);
+});

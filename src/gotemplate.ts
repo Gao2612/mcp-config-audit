@@ -394,7 +394,7 @@ function pattern(re: Value): RegExp | undefined {
 }
 
 /** `>=1.19-0`, `^1.2 || 2.x`, compared as Helm does it. */
-function fitsVersion(wanted: string, have: string): Value {
+export function fitsVersion(wanted: string, have: string): Value {
   // The parts that are given: `1.2` and `1.2.x` stand for every `1.2` there is.
   const parts = (v: string): number[] => {
     const all = (/^v?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?/.exec(v) ?? []).slice(1);

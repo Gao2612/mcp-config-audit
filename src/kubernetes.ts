@@ -10,6 +10,8 @@ export interface KubeObject {
   node: TNode;
   /** Where the next object of the file starts. */
   end: number;
+  /** The chart it comes from is called something else here than it calls itself. */
+  alias?: { name: string; of: string };
 }
 
 interface Named extends KubeObject {
@@ -80,16 +82,18 @@ function words(node: TNode | undefined, doc: TextDoc): Arg[] {
 }
 
 function namesMcp(o: Named, container: TNode): boolean {
-  const name = str(get(container, "name")) ?? "";
+  // `notes-mcp` that is used under the name `public` is still what it was.
+  const real = (text: string): string => (o.alias ? text.replace(new RegExp(`(?<![A-Za-z\\d])${o.alias.name.replace(/[^A-Za-z\d]/g, "\\$&")}(?![A-Za-z\\d])`, "g"), () => o.alias?.of ?? "") : text);
+  const name = real(str(get(container, "name")) ?? "");
   // The image's own name, not the registry or the organization in front of it.
-  const image = (str(get(container, "image")) ?? "").replace(/@.*$/, "").replace(/^.*\/(?=[^/]*$)/, "");
+  const image = real(str(get(container, "image")) ?? "").replace(/@.*$/, "").replace(/^.*\/(?=[^/]*$)/, "");
   const line = [...items(get(container, "command")), ...items(get(container, "args"))].map(str).join(" ");
   // The database of an MCP server is often called `mcp-postgres`.
   if (/mcp/i.test(image)) return true;
   if (DATABASE.test(image) && !/mcp/i.test(line)) return false;
   if (/mcp/i.test(name)) return true;
   if (INFRASTRUCTURE.test(image) || INFRASTRUCTURE.test(name)) return false;
-  return /(?:^|[^a-z])mcp|mcp(?:[^a-z]|$)/i.test(`${o.name} ${line}`) || items(get(container, "env")).some((e) => MCP_VARIABLE.test(str(get(e, "name")) ?? ""));
+  return /(?:^|[^a-z])mcp|mcp(?:[^a-z]|$)/i.test(`${real(o.name)} ${line}`) || items(get(container, "env")).some((e) => MCP_VARIABLE.test(str(get(e, "name")) ?? ""));
 }
 
 function server(owner: Named, pod: Pod, container: TNode, world: World): ServerDecl {
