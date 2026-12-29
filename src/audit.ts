@@ -2,7 +2,7 @@ import { append } from "./append.js";
 import fs from "node:fs";
 import path from "node:path";
 import { CHECKS } from "./checks.js";
-import { readBundleManifest } from "./bundle.js";
+import { type PackedFile, readBundle } from "./bundle.js";
 import { examples, isGuide } from "./docs.js";
 import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer } from "./extract.js";
@@ -12,7 +12,7 @@ import { Interpolation, type Lookup } from "./interpolate.js";
 import { evaluate } from "./rules.js";
 import { shellServers } from "./shell.js";
 import { parseToml } from "./toml.js";
-import { type Origin, parseJson, parseYaml, type ParsedDoc, props, makeDoc } from "./tree.js";
+import { get, type Origin, parseJson, parseYaml, type ParsedDoc, props, makeDoc, str } from "./tree.js";
 import { SEVERITY_RANK, type AuditResult, type Finding, type Grade, type ServerDecl, type Setting, type Severity, type SkippedFile } from "./types.js";
 import { VERSION } from "./version.js";
 
@@ -135,7 +135,7 @@ export function audit(options: AuditOptions): AuditResult {
     target: options.target,
     summary: {
       files: audited.length,
-      servers: servers.length,
+      servers: servers.filter((s) => !s.packed).length,
       tools: servers.reduce((n, s) => n + s.tools.length, 0),
       score,
       grade: gradeOf(score),
@@ -157,6 +157,7 @@ function collect(servers: ServerDecl[], filled: Filled): Finding[] {
   const out = new Map<string, Finding>();
   for (const s of servers) {
     for (const h of evaluate(s)) {
+      if (s.packed && (h.loc.file !== s.packed.file || (s.packed.secretsOnly && !h.check.startsWith("secret-")))) continue;
       const info = CHECKS[h.check];
       const names = filled.get(h.loc.file)?.get(h.loc.path);
       if (names) h.evidence += ` (${[...names].slice(0, 5).join(" and ")} set in .env)`;
@@ -389,7 +390,7 @@ function isCandidate(name: string): boolean {
 function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[], refer: Refer, manifests: Manifests, charts: Set<string>, settings: EnvIndex, filled: Filled): ServerDecl[] {
   const file = job.file;
   const name = path.basename(file);
-  if (/\.(?:mcpb|dxt)$/i.test(name)) return readBundle(file, rel, unread);
+  if (/\.(?:mcpb|dxt)$/i.test(name)) return readPacked(file, rel, settings, unread);
   let text: string;
   try {
     const size = fs.statSync(file).size;
@@ -515,6 +516,10 @@ class EnvIndex {
     return { set: set.map((x) => ({ ...x, local })), shown };
   }
 
+  leftOut(rel: string): boolean {
+    return excluded(rel, this.exclude);
+  }
+
   /** What the .env of a Compose project says, the first folder that knows a name first. */
   project(folders: string[]): Lookup {
     const files = [...new Set(folders)].flatMap((dir) => {
@@ -558,16 +563,64 @@ class EnvIndex {
   }
 }
 
-function readBundle(file: string, rel: string, unread: SkippedFile[]): ServerDecl[] {
+/** How many env files of a bundle are read together with its manifest. */
+const MAX_LOADED = 4;
+
+function readPacked(file: string, rel: string, env: EnvIndex, unread: SkippedFile[]): ServerDecl[] {
   try {
     if (fs.statSync(file).size > MAX_BUNDLE_BYTES) throw new Error(`larger than ${MAX_BUNDLE_BYTES / 1024 / 1024} MB`);
+    const bundle = readBundle(fs.readFileSync(file));
     const inner = `${rel}!/manifest.json`;
-    const parsed = parseJson(inner, readBundleManifest(fs.readFileSync(file)));
-    return finish(parsed, inner, parsed.roots.flatMap((r) => extractServers(parsed.doc, r, "manifest.json")), true, unread);
+    const parsed = parseJson(inner, bundle.manifest);
+    const servers = finish(parsed, inner, parsed.roots.flatMap((r) => extractServers(parsed.doc, r, "manifest.json")), true, unread);
+    const main = servers.find((s) => s.kind === "bundle-manifest");
+    const entry = parsed.roots.map((r) => str(get(get(r, "server"), "entry_point"))).find((x) => x !== undefined) ?? "";
+    // `.env` is what a server looks for by itself, in the folder it is started in or beside its own code.
+    const looked = new Set([".env", path.posix.join(path.posix.dirname(inBundle(entry)), ".env")]);
+    const here = new Set(bundle.envFiles.map((f) => f.name));
+    const isNamed = (x: Setting): boolean => x.origin === "arg" && /^env_file(?:_if_exists)?$/.test(x.key) && x.value !== undefined && here.has(inBundle(x.value));
+    for (const x of main?.settings.filter(isNamed) ?? []) looked.add(inBundle(x.value as string));
+    let loaded = 0;
+    const packed = bundle.envFiles.flatMap((f) => {
+      if (env.leftOut(`${rel}!/${f.name}`)) return [];
+      if (f.text === undefined) {
+        unread.push({ file: `${rel}!/${f.name}`, reason: `could not be read: ${f.problem ?? "unknown error"}` });
+        return [];
+      }
+      if (looked.has(f.name) && ++loaded > MAX_LOADED) unread.push({ file: `${rel}!/${f.name}`, reason: "more env files than are read together with the manifest" });
+      return packedEnv(f, `${rel}!/${f.name}`, main, looked.has(f.name) && loaded <= MAX_LOADED);
+    });
+    // They are here, so nothing has to be said about files that were not found.
+    for (const s of servers) s.settings = s.settings.filter((x) => !isNamed(x));
+    return [...servers, ...packed];
   } catch (e) {
     unread.push({ file: rel, reason: `bundle could not be read: ${e instanceof Error ? e.message : String(e)}` });
     return [];
   }
+}
+
+function inBundle(ref: string): string {
+  return path.posix.normalize(ref.replace(/\\/g, "/").replace(/^\$\{__dirname\}\/*/, ""));
+}
+
+/**
+ * An env file that is handed to everyone who installs the bundle. A credential in it counts wherever it is,
+ * anything else only where the server looks, and only as far as the manifest does not set it.
+ * It never makes a finding in the manifest go away, since the server may not read it.
+ */
+function packedEnv(f: PackedFile, rel: string, main: ServerDecl | undefined, loaded: boolean): ServerDecl[] {
+  const { set, shown } = readEnv(makeDoc(rel, f.text ?? ""));
+  if (set.length === 0) return [];
+  const make = (settings: Setting[], secretsOnly: boolean): ServerDecl => ({
+    ...newServer(main?.name ?? path.posix.basename(f.name), "env-file", { ...set[0].loc }),
+    settings,
+    packed: { file: rel, secretsOnly }
+  });
+  if (!loaded) return [{ ...make(set, true), example: isEnvTemplate(path.posix.basename(f.name)) ? "plain" : undefined }];
+  const names = new Set(main?.settings.filter((x) => x.origin === "env").map((x) => x.name));
+  const free = set.filter((x) => !names.has(x.name));
+  const together: ServerDecl = { ...make([...(main?.settings ?? []), ...free], false), command: main?.command, launch: main?.launch ?? [], args: main?.args ?? [], shown };
+  return [...(free.length > 0 ? [together] : []), ...(free.length < set.length ? [make(set, true)] : [])];
 }
 
 /** A broken file is reported, and what could be recovered from it is still audited. */

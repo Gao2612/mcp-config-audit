@@ -39,6 +39,7 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     envFiles: [],
     dev: false,
     example: undefined,
+    packed: undefined,
     disabled: false,
     unmarkedSecrets: [],
     optionalAuth: [],

@@ -299,6 +299,14 @@
     ]
   },
   {
+    "path": "should-flag/bundle-env-file",
+    "about": "A packed bundle that still holds the author's .env, with a token in it and sign-in switched off",
+    "expect": [
+      "secret-literal:high",
+      "auth-disabled:medium"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -401,6 +409,11 @@
   {
     "path": "should-pass/compose-env-file",
     "about": "Open by default, but the .env closes the port and sets a token",
+    "expect": []
+  },
+  {
+    "path": "should-pass/bundle-env-file",
+    "about": "A packed bundle whose .env has no credential, and whose manifest sets the rest",
     "expect": []
   }
 ]
