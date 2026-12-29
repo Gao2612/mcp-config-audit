@@ -100,6 +100,8 @@ export type ServerKind =
   | "smithery"
   | "documentation"
   | "env-file"
+  /** A private key or an `.npmrc` that is packed in a bundle. */
+  | "credential-file"
   | "kubernetes";
 
 /** One MCP server as one file describes it. */
@@ -146,6 +148,8 @@ export interface ServerDecl {
   missingEnvFile: string | undefined;
   /** Env files it is started with, a later one before an earlier one. */
   envFiles: (Arg & { fromCommand?: boolean })[];
+  /** Private keys in a file that comes with it. */
+  privateKeys: (Arg & { locked: boolean; forTests: boolean })[];
   /** An env file inside a bundle, read together with the manifest. Only what is in the file is reported for it. */
   packed: { file: string; secretsOnly: boolean } | undefined;
   /** Counted already: the same server, read together with another chart of the same name. */

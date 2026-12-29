@@ -1,10 +1,11 @@
 import zlib from "node:zlib";
+import { isCredentialFile, isKeyFile } from "./credentials.js";
 import { isEnvFile } from "./env.js";
 
 const MAX_ENTRY = 2 * 1024 * 1024;
-/** All env files of a bundle together. */
-const MAX_ENV = 8 * 1024 * 1024;
-const MAX_ENV_FILES = 200;
+/** All of these files together. */
+const MAX_TEXT = 8 * 1024 * 1024;
+const MAX_FILES = 200;
 /** Packages that came along. Their test data is not the author's. */
 const PACKAGES = /(?:^|\/)(?:node_modules|site-packages|\.?venv|__pycache__)\//;
 
@@ -18,6 +19,8 @@ export interface PackedFile {
 export interface Bundle {
   manifest: string;
   envFiles: PackedFile[];
+  /** Private keys and the like. */
+  credentialFiles: PackedFile[];
 }
 
 interface Entry {
@@ -29,7 +32,7 @@ interface Entry {
 }
 
 /**
- * Takes manifest.json and the env files out of an .mcpb file, which is a zip archive.
+ * Takes manifest.json, the env files and the files for credentials out of an .mcpb file, which is a zip archive.
  * Nothing is written to disk, and no other entry is unpacked.
  */
 export function readBundle(zip: Buffer): Bundle {
@@ -37,25 +40,32 @@ export function readBundle(zip: Buffer): Bundle {
   const manifest = entries.get("manifest.json");
   if (!manifest) throw new Error("no manifest.json in the archive");
   const envFiles: PackedFile[] = [];
-  let left = MAX_ENV;
+  const credentialFiles: PackedFile[] = [];
+  let left = MAX_TEXT;
+  let files = 0;
   for (const [name, entry] of entries) {
     if (name === "manifest.json") continue;
-    if (envFiles.length >= MAX_ENV_FILES || left <= 0) {
-      envFiles.push({ name, problem: "more env files than are read" });
+    const base = name.slice(name.lastIndexOf("/") + 1);
+    const out = isEnvFile(base) ? envFiles : credentialFiles;
+    if (++files > MAX_FILES || left <= 0) {
+      out.push({ name, problem: "more env files and keys than are read" });
       break;
     }
     try {
       if (entry.twice) throw new Error("the archive holds it twice");
       const data = unpack(zip, entry, Math.min(MAX_ENTRY, left));
       left -= data.length;
-      envFiles.push({ name, text: data.toString("utf8") });
+      out.push({ name, text: data.toString("utf8") });
     } catch (e) {
+      const tooLarge = (e as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE";
       // What it took to find out counts as well.
-      left -= (e as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE" ? MAX_ENTRY : 0;
-      envFiles.push({ name, problem: e instanceof Error ? e.message : String(e) });
+      left -= tooLarge ? MAX_ENTRY : 0;
+      // No key is that long. Slides can be called `.key` too.
+      if (tooLarge && left > 0 && isKeyFile(base)) continue;
+      out.push({ name, problem: e instanceof Error ? e.message : String(e) });
     }
   }
-  return { manifest: unpack(zip, manifest, MAX_ENTRY).toString("utf8"), envFiles };
+  return { manifest: unpack(zip, manifest, MAX_ENTRY).toString("utf8"), envFiles, credentialFiles };
 }
 
 /** Where the entries are that matter here. */
@@ -72,6 +82,8 @@ function readIndex(zip: Buffer): Map<string, Entry> {
   const total = zip.readUInt16LE(end + 10);
   let at = zip.readUInt32LE(end + 16);
   const found = new Map<string, Entry>();
+  /** Folders that Python packages were installed to, whatever they are called. */
+  const python = new Set<string>();
   for (let n = 0; n < total; n++) {
     if (at + 46 > zip.length || zip.readUInt32LE(at) !== 0x02014b50) throw new Error("damaged zip archive");
     const nameLength = zip.readUInt16LE(at + 28);
@@ -79,13 +91,21 @@ function readIndex(zip: Buffer): Map<string, Entry> {
       .toString("utf8", at + 46, at + 46 + nameLength)
       .replace(/\\/g, "/")
       .replace(/^(?:\.?\/+)+/, "");
-    if (name === "manifest.json" || (isEnvFile(name.slice(name.lastIndexOf("/") + 1)) && !PACKAGES.test(name))) {
+    const base = name.slice(name.lastIndexOf("/") + 1);
+    const installed = /^(.*\/)[^/]+\.dist-info\//.exec(name)?.[1];
+    if (installed !== undefined) python.add(installed);
+    if (name === "manifest.json" || ((isEnvFile(base) || isCredentialFile(base)) && !PACKAGES.test(name))) {
       // Two entries with one name can show one file to a scanner and another to the client.
       const twice = found.has(name);
       if (twice && name === "manifest.json") throw new Error("the archive holds manifest.json twice");
       found.set(name, { twice, method: zip.readUInt16LE(at + 10), encrypted: (zip.readUInt16LE(at + 8) & 1) === 1, packed: zip.readUInt32LE(at + 20), local: zip.readUInt32LE(at + 42) });
     }
     at += 46 + nameLength + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32);
+  }
+  for (const name of found.keys()) {
+    for (let end = name.indexOf("/"); end >= 0; end = name.indexOf("/", end + 1)) {
+      if (python.has(name.slice(0, end + 1)) && name.includes("/", end + 1)) found.delete(name);
+    }
   }
   return found;
 }
@@ -103,5 +123,5 @@ function unpack(zip: Buffer, { method, encrypted, packed, local }: Entry, most: 
       if ((e as NodeJS.ErrnoException).code !== "ERR_BUFFER_TOO_LARGE") throw e;
     }
   } else if (data.length <= most) return data;
-  throw Object.assign(new Error(most < MAX_ENTRY ? "more env files than are read" : `larger than ${MAX_ENTRY / 1024 / 1024} MB`), { code: "ERR_BUFFER_TOO_LARGE" });
+  throw Object.assign(new Error(most < MAX_ENTRY ? "more env files and keys than are read" : `larger than ${MAX_ENTRY / 1024 / 1024} MB`), { code: "ERR_BUFFER_TOO_LARGE" });
 }

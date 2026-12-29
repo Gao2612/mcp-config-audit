@@ -2,6 +2,7 @@ import { append } from "./append.js";
 import fs from "node:fs";
 import path from "node:path";
 import { readChartArchive } from "./archive.js";
+import { npmCredentials, privateKeys } from "./credentials.js";
 import { CHECKS } from "./checks.js";
 import { readBundle } from "./bundle.js";
 import { examples, isGuide } from "./docs.js";
@@ -685,6 +686,12 @@ function readPacked(file: string, rel: string, env: EnvIndex, unread: SkippedFil
       const inner = `${rel}!/${f.name}`;
       return bundleEnv(inner, readEnv(makeDoc(inner, f.text)), main, looked.has(f.name) && loaded <= MAX_LOADED);
     });
+    for (const f of bundle.credentialFiles) {
+      const at = `${rel}!/${f.name}`;
+      if (env.leftOut(at)) continue;
+      if (f.text === undefined) unread.push({ file: at, reason: `could not be read: ${f.problem ?? "unknown error"}` });
+      else packed.push(...credentialFile(at, f.text, main?.name));
+    }
     // They are here, so nothing has to be said about files that were not found.
     for (const s of servers) s.settings = s.settings.filter((x) => !namesEnvFile(x) || !here.has(inBundle(x.value as string)));
     return [...servers, ...packed];
@@ -735,6 +742,17 @@ function bundleEnv(rel: string, { set, shown }: ReturnType<typeof readEnv>, main
   const free = set.filter((x) => !names.has(x.name));
   const together: ServerDecl = { ...make([...(main?.settings ?? []), ...free], false), command: main?.command, launch: main?.launch ?? [], args: main?.args ?? [], shown };
   return [...(free.length > 0 ? [together] : []), ...(free.length < set.length ? [make(set, true)] : [])];
+}
+
+/** A file that everyone gets who installs the bundle, and that no one but its author should have. */
+function credentialFile(rel: string, text: string, server: string | undefined): ServerDecl[] {
+  const doc = makeDoc(rel, text);
+  const name = path.posix.basename(rel);
+  const settings = name === ".npmrc" ? npmCredentials(doc) : [];
+  const forTests = /(?:^|\/)(?:__tests__|tests?|testdata|fixtures?|mocks?|examples?|samples?)\//i.test(rel.slice(rel.indexOf("!/") + 1));
+  const keys = name === ".npmrc" ? [] : privateKeys(doc).map((k) => ({ ...k, forTests }));
+  const loc = settings[0]?.loc ?? keys[0]?.loc;
+  return loc ? [{ ...newServer(server ?? name, "credential-file", { ...loc }), settings, privateKeys: keys, packed: { file: rel, secretsOnly: true } }] : [];
 }
 
 /** Bundles that lie there unpacked, by folder. */
