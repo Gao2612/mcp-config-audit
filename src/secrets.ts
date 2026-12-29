@@ -2,6 +2,7 @@ import { normalizeKey } from "./settings.js";
 
 const TOKEN_FORMATS: [string, RegExp][] = [
   ["Anthropic key", /\bsk-ant-[\w-]{20,}/],
+  ["OpenRouter key", /\bsk-or-v1-[a-f\d]{48,}/i],
   ["OpenAI key", /\bsk-(?:proj-|svcacct-)?[A-Za-z\d_-]{32,}/],
   ["GitHub token", /\bgh[pousr]_[A-Za-z\d]{30,}|\bgithub_pat_[A-Za-z\d_]{40,}/],
   ["GitLab token", /\bglpat-[\w-]{20,}/],
@@ -13,6 +14,9 @@ const TOKEN_FORMATS: [string, RegExp][] = [
   ["npm token", /\bnpm_[A-Za-z\d]{36}/],
   ["Notion token", /\b(?:ntn_|secret_)[A-Za-z\d]{40,}/],
   ["Tavily key", /\btvly-(?:dev-|prod-)?[A-Za-z\d]{20,}/],
+  ["Groq key", /\bgsk_[A-Za-z\d]{40,}/],
+  ["Perplexity key", /\bpplx-[A-Za-z\d]{32,}/],
+  ["xAI key", /\bxai-[A-Za-z\d]{40,}/],
   ["JWT", /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}/],
   ["private key", /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/]
 ];
