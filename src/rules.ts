@@ -361,6 +361,20 @@ function isForThisMachine(s: ServerDecl, x: Setting): boolean {
   return !/^(?:mcp|server|app|api|auth|http)$/.test(service) && s.settings.some((o) => o !== x && o.key === `${service}_url` && isLocalUrl(o.value ?? ""));
 }
 
+const passwords = new WeakMap<Setting[], { size: number; values: Set<string> }>();
+
+function repeatsPassword(settings: Setting[], x: Setting): boolean {
+  const text = x.value ?? "";
+  let known = passwords.get(settings) ?? { size: -1, values: new Set<string>() };
+  if (known.size !== settings.length) {
+    known = { size: settings.length, values: new Set(settings.flatMap((o) => (/(?:password|passwd|pwd|pass)$/.test(o.key) && o.value ? [o.value] : []))) };
+    passwords.set(settings, known);
+  }
+  // A name like `DB_PASS` can hold the connection string itself, which repeats nothing.
+  if (known.values.size <= 500) return [...known.values].some((v) => v !== text && text.includes(v));
+  return text.split(/[/:@?#&=;,\s]+/).some((part) => part !== "" && part !== text && known.values.has(part));
+}
+
 function credential(s: ServerDecl, x: Setting, add: Add, evidence: string, reachable: boolean): void {
   if (x.value === undefined || isPublicPassword(s.settings, x) || isPublicUrl(x.value)) return;
   const url = /^[a-z][a-z\d+.-]*:\/\//i.test(x.value) ? urlSecret(x.value) : undefined;
@@ -370,7 +384,7 @@ function credential(s: ServerDecl, x: Setting, add: Add, evidence: string, reach
   if (verdict.kind === "common") add("secret-common", reachable ? "medium" : "low", "medium", x.loc, evidence);
   else if (verdict.kind === "literal" && (s.kind === "compose" || s.kind === "dockerfile" || s.kind === "env-file" || s.kind === "kubernetes") && (url || /(?:password|passwd|pwd|pass)$/.test(x.key))) {
     // The same password again, inside a connection string.
-    if (url && s.settings.some((o) => o !== x && /(?:password|passwd|pwd|pass)$/.test(o.key) && o.value && x.value?.includes(o.value))) return;
+    if (url && repeatsPassword(s.settings, x)) return;
     // Usually the password of a database in the same file.
     add("secret-literal", "medium", "medium", x.loc, evidence);
   } else add("secret-literal", "high", verdict.kind === "known" ? "high" : "medium", x.loc, verdict.kind === "known" ? `${verdict.label} in ${evidence}` : evidence);

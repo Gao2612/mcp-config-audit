@@ -299,6 +299,23 @@
     ]
   },
   {
+    "path": "should-flag/bundle-env-file",
+    "about": "A packed bundle that still holds the author's .env, with a token in it and sign-in switched off",
+    "expect": [
+      "secret-literal:high",
+      "auth-disabled:medium"
+    ]
+  },
+  {
+    "path": "should-flag/helm-packed",
+    "about": "A chart that takes in the open one as a packed .tgz",
+    "expect": [
+      "no-auth-exposed:high",
+      "service-open:medium",
+      "isolation-off:high"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -401,6 +418,16 @@
   {
     "path": "should-pass/compose-env-file",
     "about": "Open by default, but the .env closes the port and sets a token",
+    "expect": []
+  },
+  {
+    "path": "should-pass/bundle-env-file",
+    "about": "A packed bundle whose .env has no credential, and whose manifest sets the rest",
+    "expect": []
+  },
+  {
+    "path": "should-pass/helm-packed",
+    "about": "A chart that takes in the signed-in one as a packed .tgz",
     "expect": []
   }
 ]

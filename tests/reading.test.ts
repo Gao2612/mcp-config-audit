@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import zlib from "node:zlib";
 import { audit } from "../src/audit.js";
 import { parseToml } from "../src/toml.js";
 import { get, str } from "../src/tree.js";
-import { auditFiles, checks, mcp, project } from "./helpers.js";
+import { auditFiles, checks, mcp, project, zip } from "./helpers.js";
 
 const open = { command: "x", autoApprove: ["*"] };
 
@@ -159,43 +158,14 @@ test("TOML: tables, dotted keys, arrays, strings and positions", () => {
   assert.match(parseToml("c.toml", 'a = "x').error ?? "", /without an end/);
 });
 
-function zip(entries: [string, Buffer][]): Buffer {
-  const parts: Buffer[] = [];
-  const central: Buffer[] = [];
-  let at = 0;
-  for (const [name, data] of entries) {
-    const packed = zlib.deflateRawSync(data);
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(8, 8);
-    local.writeUInt32LE(packed.length, 18);
-    local.writeUInt16LE(name.length, 26);
-    const head = Buffer.alloc(46);
-    head.writeUInt32LE(0x02014b50, 0);
-    head.writeUInt16LE(8, 10);
-    head.writeUInt32LE(packed.length, 20);
-    head.writeUInt16LE(name.length, 28);
-    head.writeUInt32LE(at, 42);
-    parts.push(local, Buffer.from(name), packed);
-    central.push(head, Buffer.from(name));
-    at += 30 + name.length + packed.length;
-  }
-  const directory = Buffer.concat(central);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(at, 16);
-  return Buffer.concat([...parts, directory, end]);
-}
-
 test("a packed bundle is read without unpacking it", () => {
   const manifest = Buffer.from(JSON.stringify({ manifest_version: "0.3", name: "b", server: { type: "node", entry_point: "i.js", mcp_config: { command: "node", args: ["i.js", "--host", "0.0.0.0"] } } }));
-  const r = auditFiles({ "b.mcpb": zip([["i.js", Buffer.from("x")], ["manifest.json", manifest]]) });
+  const r = auditFiles({ "b.mcpb": zip({ "i.js": "x", "manifest.json": manifest }) });
   assert.deepEqual(checks(r), ["bind-all:high", "no-auth-exposed:high"]);
   assert.equal(r.findings[0].file, "b.mcpb!/manifest.json");
-  assert.match(auditFiles({ "b.mcpb": zip([["manifest.json", manifest], ["manifest.json", manifest]]) }).unread[0].reason, /twice/);
+  assert.match(auditFiles({ "b.mcpb": zip([{ name: "manifest.json", data: manifest }, { name: "manifest.json", data: manifest }]) }).unread[0].reason, /twice/);
   assert.match(auditFiles({ "b.mcpb": Buffer.from("no zip") }).unread[0].reason, /not a zip/);
-  const huge = zip([["manifest.json", Buffer.alloc(5 * 1024 * 1024, 32)]]);
+  const huge = zip({ "manifest.json": Buffer.alloc(5 * 1024 * 1024, 32) });
   assert.match(auditFiles({ "b.mcpb": huge }).unread[0].reason, /could not be read/);
 });
 
