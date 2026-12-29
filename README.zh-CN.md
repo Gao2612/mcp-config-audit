@@ -53,10 +53,10 @@ node dist/cli.js . --exclude tests --fail-on high
 
 ### GitHub Action
 
-还没有发布版本，请固定到某个提交：
+写发布版本号，或写它的完整提交号，这样指向的内容不会再变：
 
 ```yaml
-- uses: Gao2612/mcp-config-audit@<commit-sha>
+- uses: Gao2612/mcp-config-audit@v0.1.5
   with:
     target: "."
     fail-on: "high"

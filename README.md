@@ -63,10 +63,10 @@ Formats are `text`, `json` and `sarif`. Exit codes are 0 for done, 1 when `--fai
 
 ### GitHub Action
 
-There is no release yet, so pin a commit:
+Name a release, or its full commit for a reference that cannot move:
 
 ```yaml
-- uses: Gao2612/mcp-config-audit@<commit-sha>
+- uses: Gao2612/mcp-config-audit@v0.1.5
   with:
     target: "."
     fail-on: "high"
