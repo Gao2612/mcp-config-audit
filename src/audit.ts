@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { readChartArchive } from "./archive.js";
 import { CHECKS } from "./checks.js";
-import { type PackedFile, readBundle } from "./bundle.js";
+import { readBundle } from "./bundle.js";
 import { examples, isGuide } from "./docs.js";
 import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer } from "./extract.js";
@@ -545,6 +545,7 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
     ...extractServers(parsed.doc, r, name),
     ...(name === "package.json" && (single || projects.isMcp(path.dirname(file))) ? extractScripts(parsed.doc, r) : [])
   ]);
+  if (name === "manifest.json") settings.bundles.add(path.dirname(file), parsed, found);
   return finish(parsed, rel, found, found.length > 0 || (single || /mcp|claude_desktop_config/i.test(name)), unread);
 }
 
@@ -571,6 +572,8 @@ function readEnvFile(file: string, rel: string, inMcpProject: boolean, env: EnvI
     if (inMcpProject) unread.push({ file: rel, reason: `could not be opened, or is larger than ${MAX_BYTES / 1024 / 1024} MB` });
     return [];
   }
+  const bundle = isEnvTemplate(path.basename(file)) ? undefined : env.bundles.startedWith(file);
+  if (bundle) return bundleEnv(rel, found, bundle, true);
   // Elsewhere `HOST` is about the program around it.
   const relevant = (x: Setting): boolean => inMcpProject || /(?:^|_)mcp(?:_|$)/.test(x.key);
   const about = found.set.filter(relevant);
@@ -588,8 +591,11 @@ class EnvIndex {
   private readonly known = new Map<string, ReturnType<typeof readEnv> | undefined>();
   private readonly git = new Map<string, Buffer | undefined>();
   private readonly named = new Map<string, Map<string, string>>();
+  readonly bundles: UnpackedBundles;
   private filled = 0;
-  constructor(private readonly base: string, private readonly exclude: string[]) {}
+  constructor(private readonly base: string, private readonly exclude: string[]) {
+    this.bundles = new UnpackedBundles(base);
+  }
 
   read(file: string): ReturnType<typeof readEnv> | undefined {
     if (!this.known.has(file)) this.known.set(file, this.load(file));
@@ -666,13 +672,8 @@ function readPacked(file: string, rel: string, env: EnvIndex, unread: SkippedFil
     const inner = `${rel}!/manifest.json`;
     const parsed = parseJson(inner, bundle.manifest);
     const servers = finish(parsed, inner, parsed.roots.flatMap((r) => extractServers(parsed.doc, r, "manifest.json")), true, unread);
-    const main = servers.find((s) => s.kind === "bundle-manifest");
-    const entry = parsed.roots.map((r) => str(get(get(r, "server"), "entry_point"))).find((x) => x !== undefined) ?? "";
-    // `.env` is what a server looks for by itself, in the folder it is started in or beside its own code.
-    const looked = new Set([".env", path.posix.join(path.posix.dirname(inBundle(entry)), ".env")]);
+    const { main, looked } = started(parsed, servers);
     const here = new Set(bundle.envFiles.map((f) => f.name));
-    const isNamed = (x: Setting): boolean => x.origin === "arg" && /^env_file(?:_if_exists)?$/.test(x.key) && x.value !== undefined && here.has(inBundle(x.value));
-    for (const x of main?.settings.filter(isNamed) ?? []) looked.add(inBundle(x.value as string));
     let loaded = 0;
     const packed = bundle.envFiles.flatMap((f) => {
       if (env.leftOut(`${rel}!/${f.name}`)) return [];
@@ -681,10 +682,11 @@ function readPacked(file: string, rel: string, env: EnvIndex, unread: SkippedFil
         return [];
       }
       if (looked.has(f.name) && ++loaded > MAX_LOADED) unread.push({ file: `${rel}!/${f.name}`, reason: "more env files than are read together with the manifest" });
-      return packedEnv(f, `${rel}!/${f.name}`, main, looked.has(f.name) && loaded <= MAX_LOADED);
+      const inner = `${rel}!/${f.name}`;
+      return bundleEnv(inner, readEnv(makeDoc(inner, f.text)), main, looked.has(f.name) && loaded <= MAX_LOADED);
     });
     // They are here, so nothing has to be said about files that were not found.
-    for (const s of servers) s.settings = s.settings.filter((x) => !isNamed(x));
+    for (const s of servers) s.settings = s.settings.filter((x) => !namesEnvFile(x) || !here.has(inBundle(x.value as string)));
     return [...servers, ...packed];
   } catch (e) {
     unread.push({ file: rel, reason: `bundle could not be read: ${e instanceof Error ? e.message : String(e)}` });
@@ -692,28 +694,83 @@ function readPacked(file: string, rel: string, env: EnvIndex, unread: SkippedFil
   }
 }
 
+/** How a bundle is started, and the env files its server gets to see that way. */
+interface Started {
+  main: ServerDecl | undefined;
+  looked: Set<string>;
+}
+
+function started(manifest: ParsedDoc, servers: ServerDecl[]): Started {
+  const main = servers.find((s) => s.kind === "bundle-manifest");
+  const entry = manifest.roots.map((r) => str(get(get(r, "server"), "entry_point"))).find((x) => x !== undefined) ?? "";
+  // `.env` is what a server looks for by itself, in the folder it is started in or beside its own code.
+  const looked = new Set([".env", path.posix.join(path.posix.dirname(inBundle(entry)), ".env")]);
+  for (const x of main?.settings ?? []) if (namesEnvFile(x)) looked.add(inBundle(x.value as string));
+  return { main, looked };
+}
+
+function namesEnvFile(x: Setting): boolean {
+  return x.origin === "arg" && /^env_file(?:_if_exists)?$/.test(x.key) && x.value !== undefined;
+}
+
 function inBundle(ref: string): string {
   return path.posix.normalize(ref.replace(/\\/g, "/").replace(/^\$\{__dirname\}\/*/, ""));
 }
 
 /**
- * An env file that is handed to everyone who installs the bundle. A credential in it counts wherever it is,
+ * An env file that comes with a bundle. A credential in it counts wherever it is,
  * anything else only where the server looks, and only as far as the manifest does not set it.
  * It never makes a finding in the manifest go away, since the server may not read it.
  */
-function packedEnv(f: PackedFile, rel: string, main: ServerDecl | undefined, loaded: boolean): ServerDecl[] {
-  const { set, shown } = readEnv(makeDoc(rel, f.text ?? ""));
+function bundleEnv(rel: string, { set, shown }: ReturnType<typeof readEnv>, main: ServerDecl | undefined, loaded: boolean): ServerDecl[] {
   if (set.length === 0) return [];
+  const name = path.posix.basename(rel);
   const make = (settings: Setting[], secretsOnly: boolean): ServerDecl => ({
-    ...newServer(main?.name ?? path.posix.basename(f.name), "env-file", { ...set[0].loc }),
+    ...newServer(main?.name ?? name, "env-file", { ...set[0].loc }),
     settings,
     packed: { file: rel, secretsOnly }
   });
-  if (!loaded) return [{ ...make(set, true), example: isEnvTemplate(path.posix.basename(f.name)) ? "plain" : undefined }];
+  if (!loaded) return [{ ...make(set, true), example: isEnvTemplate(name) ? "plain" : undefined }];
   const names = new Set(main?.settings.filter((x) => x.origin === "env").map((x) => x.name));
   const free = set.filter((x) => !names.has(x.name));
   const together: ServerDecl = { ...make([...(main?.settings ?? []), ...free], false), command: main?.command, launch: main?.launch ?? [], args: main?.args ?? [], shown };
   return [...(free.length > 0 ? [together] : []), ...(free.length < set.length ? [make(set, true)] : [])];
+}
+
+/** Bundles that lie there unpacked, by folder. */
+class UnpackedBundles {
+  private readonly known = new Map<string, Started & { left: number }>();
+  constructor(private readonly base: string) {}
+
+  add(dir: string, manifest: ParsedDoc, servers: ServerDecl[]): void {
+    const found = started(manifest, servers);
+    if (found.main && !this.isSource(dir)) this.known.set(dir, { ...found, left: MAX_LOADED });
+  }
+
+  /** How the server is started that looks at this env file. */
+  startedWith(file: string): ServerDecl | undefined {
+    for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+      const bundle = this.known.get(dir);
+      if (bundle) return bundle.looked.has(path.relative(dir, file).split(path.sep).join("/")) && bundle.left-- > 0 ? bundle.main : undefined;
+      if (dir === this.base || path.dirname(dir) === dir) return undefined;
+    }
+  }
+
+  /** Where the server is written, or has other ways to start it, the manifest does not say it all. */
+  private isSource(dir: string): boolean {
+    const names = (at: string): string[] => {
+      try {
+        return fs.readdirSync(at);
+      } catch {
+        return [];
+      }
+    };
+    if (names(dir).some((n) => isDockerfile(n) || isComposeFile(n))) return true;
+    for (let at = dir; ; at = path.dirname(at)) {
+      if (names(at).includes(".git")) return true;
+      if (at === this.base || path.dirname(at) === at) return false;
+    }
+  }
 }
 
 /** A broken file is reported, and what could be recovered from it is still audited. */
