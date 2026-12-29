@@ -1,0 +1,11 @@
+image:
+  repository: registry.example/acme/notes
+  tag: ""
+auth:
+  enabled: true
+  secretName: ""
+securityContext:
+  privileged: false
+service:
+  type: ClusterIP
+  port: 80

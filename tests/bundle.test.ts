@@ -145,3 +145,32 @@ test("packed bundles: many or huge env files are read in bounded time", () => {
   assert.equal(many.summary.grade, "N/A");
   assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
 });
+
+test("unpacked bundles: the .env is read together with the manifest, as in a packed one", () => {
+  const unpacked = (files: Record<string, string>, config: object = {}, dir = "") => checks(auditFiles(Object.fromEntries(Object.entries({ "manifest.json": JSON.stringify(manifest(config)), "server/index.js": "", ...files }).map(([k, v]) => [`${dir}${k}`, v]))));
+  const on = { env: { AUTH_ENABLED: "true" } };
+  for (const name of [".env", "server/.env"]) {
+    assert.deepEqual(unpacked({ [name]: "AUTH_ENABLED=false\n" }, on), [], name);
+    assert.deepEqual(unpacked({ [name]: "AUTH_ENABLED=false\n" }, on, "extensions/notes/"), [], name);
+  }
+  assert.deepEqual(unpacked({ ".env": "HOST=0.0.0.0\n" }, { env: { MCP_TRANSPORT: "stdio" } }), []);
+  assert.deepEqual(unpacked({ ".env": "HOST=0.0.0.0\n" }, { env: { MCP_AUTH_TOKEN: "${user_config.token}" } }), ["bind-all:medium"]);
+  assert.deepEqual(unpacked({ "config/prod.env": "AUTH_ENABLED=false\n" }, { ...on, args: ["--env-file=${__dirname}/config/prod.env", "${__dirname}/server/index.js"] }), []);
+  // Where the manifest says nothing, the file still does.
+  assert.deepEqual(unpacked({ "server/.env": "AUTH_ENABLED=false\n" }), ["auth-disabled:medium"]);
+  assert.deepEqual(unpacked({ ".env": "HOST=0.0.0.0\n" }, on), ["bind-all:medium"]);
+  // The author's key is there, whatever the manifest sets.
+  assert.deepEqual(unpacked({ ".env": `GITHUB_TOKEN=${KEY}\nAUTH_ENABLED=false\n` }, { env: { GITHUB_TOKEN: "${user_config.token}", AUTH_ENABLED: "true" } }), ["secret-literal:high"]);
+});
+
+test("unpacked bundles: in a source tree the manifest is one of several ways to start the server", () => {
+  const files = { "manifest.json": JSON.stringify(manifest({ env: { AUTH_ENABLED: "true" } })), ".env": "AUTH_ENABLED=false\n" };
+  const others: Record<string, string>[] = [{ ".git/HEAD": "ref: refs/heads/main\n" }, { Dockerfile: "FROM scratch\n" }, { "compose.yml": "services: {}\n" }];
+  for (const more of others) assert.deepEqual(checks(auditFiles({ ...files, ...more })), ["auth-disabled:medium"], Object.keys(more)[0]);
+  // The repository around it counts too.
+  const inner = Object.fromEntries(Object.entries(files).map(([k, v]) => [`packages/notes/${k}`, v]));
+  assert.deepEqual(checks(auditFiles({ ...inner, ".git/HEAD": "ref: refs/heads/main\n" })), ["auth-disabled:medium"]);
+  // Files that no one loads by itself are judged as before, and so is a folder with another manifest.
+  assert.deepEqual(checks(auditFiles({ "manifest.json": files["manifest.json"], ".env.example": "AUTH_ENABLED=false\n" })), ["auth-disabled:medium"]);
+  assert.deepEqual(checks(auditFiles({ "package.json": { dependencies: { "@modelcontextprotocol/sdk": "1" } }, "manifest.json": { manifest_version: 3, name: "a browser extension" }, ".env": "AUTH_ENABLED=false\n" })), ["auth-disabled:medium"]);
+});

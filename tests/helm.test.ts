@@ -315,10 +315,7 @@ test("helm: a template that comes from a packed library chart is filled in", () 
   assert.deepEqual(run({ auth: { enabled: true, secret: "notes" } }), ["service-open:medium"]);
 });
 
-test("helm: a packed chart that is not used, is there as a folder too, or has nothing to do with MCP is left alone", () => {
-  const twice = auditFiles({ ...around(tgz(files(lb))), ...Object.fromEntries(Object.entries(files(lb)).map(([k, v]) => [`all/charts/${k}`, v])) });
-  assert.deepEqual(checks(twice), OPEN);
-  assert.ok(twice.findings.every((f) => f.file.startsWith("all/charts/notes-mcp/")));
+test("helm: a packed chart that is not used, or has nothing to do with MCP is left alone", () => {
   // Helm passes over names like these.
   assert.deepEqual(checks(auditFiles({ ...around(Buffer.alloc(0)), [NAME]: "", "all/charts/_notes-mcp-0.1.0.tgz": tgz(files(lb)) })).length, 0);
   const website = tgz(Object.fromEntries(Object.entries(files(lb)).map(([k, v]) => [k, v.replaceAll("notes-mcp", "website")])));
@@ -365,4 +362,41 @@ test("helm: archives made to grow are read in bounded time", () => {
   auditFiles(around(nested));
   auditFiles(around(tgz(Array.from({ length: 60_000 }, (_, i) => ({ name: `n-mcp/templates/${i}.yaml`, data: "a" })))));
   assert.ok(Date.now() - start < 20_000, `${Date.now() - start} ms`);
+});
+
+/** The packed chart again as a folder, changed. */
+const beside = (values: Values, more: Record<string, string> = {}, folder = "notes-mcp"): Record<string, string> => Object.fromEntries(Object.entries(files(values, more)).map(([k, v]) => [k.replace("notes-mcp/", `all/charts/${folder}/`), v]));
+const places = (tree: Record<string, string | Buffer>) => auditFiles(tree).findings.map((f) => `${f.check}:${f.severity} ${f.file.replace(/^all\/charts\//, "")}`).sort();
+
+test("helm: a packed chart and a folder of one name that differ are both audited, because Helm may take either", () => {
+  const packedOpen = ["no-auth-exposed:high notes-mcp-0.1.0.tgz!/templates/service.yaml", "service-open:medium notes-mcp-0.1.0.tgz!/templates/service.yaml"];
+  // Closed in the folder, open in the archive.
+  assert.deepEqual(places({ ...around(tgz(files(lb))), ...beside({}) }), [...packedOpen, "no-auth-network:low notes-mcp/templates/service.yaml"].sort());
+  // And the other way round.
+  assert.deepEqual(places({ ...around(tgz(files())), ...beside(lb) }), ["no-auth-exposed:high notes-mcp/templates/service.yaml", "no-auth-network:low notes-mcp-0.1.0.tgz!/templates/service.yaml", "service-open:medium notes-mcp/templates/service.yaml"]);
+  // A folder with nothing in it but its name.
+  assert.deepEqual(places({ ...around(tgz(files(lb))), "all/charts/notes-mcp/Chart.yaml": "apiVersion: v2\nname: notes-mcp\nversion: 0.1.0\n" }), packedOpen);
+  // Values of the chart around them go to each, and not from one to the other.
+  assert.deepEqual(places({ ...around(tgz(files({ auth: { enabled: true, secret: "notes" } })), { "notes-mcp": lb }), ...beside({}) }), ["no-auth-exposed:high notes-mcp/templates/service.yaml", "service-open:medium notes-mcp/templates/service.yaml"]);
+  assert.deepEqual(places({ ...around(tgz(files(lb)), { "notes-mcp": { enabled: false } }, "dependencies:\n  - name: notes-mcp\n    condition: notes-mcp.enabled\n"), ...beside({}) }), []);
+  // Another version is a chart of the same name as well.
+  assert.deepEqual(places({ ...around(tgz(files(lb))), ...beside({}, { "chart/Chart.yaml": "apiVersion: v2\nname: notes-mcp\nversion: 0.2.0\n" }) }), [...packedOpen, "no-auth-network:low notes-mcp/templates/service.yaml"].sort());
+  // Two archives of one name.
+  assert.deepEqual(places({ ...around(tgz(files(lb))), "all/charts/a.tgz": tgz(files()) }), [...packedOpen, "no-auth-network:low a.tgz!/templates/service.yaml"].sort());
+});
+
+test("helm: a packed chart that says the same as the folder adds nothing", () => {
+  const folder = ["no-auth-exposed:high notes-mcp/templates/service.yaml", "service-open:medium notes-mcp/templates/service.yaml"];
+  assert.deepEqual(places({ ...around(tgz(files(lb))), ...beside(lb) }), folder);
+  // `helm package` writes Chart.yaml anew, and a checkout on Windows changes the ends of lines.
+  const rewritten = tgz({ ...files(lb), "notes-mcp/Chart.yaml": "version: 0.1.0\nappVersion: 1.2.0\nname: notes-mcp\napiVersion: v2\n" });
+  assert.deepEqual(places({ ...around(rewritten), ...Object.fromEntries(Object.entries(beside(lb)).map(([k, v]) => [k, v.replaceAll("\n", "\r\n")])) }), folder);
+  // One is changed elsewhere: what both have is reported once.
+  const r = auditFiles({ ...around(tgz(files(lb, { "chart/templates/notes.yaml": "# new\n" }))), ...beside(lb) });
+  assert.deepEqual(r.findings.map((f) => f.file), ["all/charts/notes-mcp/templates/service.yaml", "all/charts/notes-mcp/templates/service.yaml"]);
+  assert.equal(r.summary.servers, 1);
+  // More of one name than anyone has by accident are named.
+  const many = auditFiles({ ...around(tgz(files(lb))), ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`all/charts/n${i}.tgz`, tgz(files({ port: 9000 + i }))])) });
+  assert.equal(many.summary.grade, "N/A");
+  assert.match(many.unread[0].reason, /charts of the same name/);
 });
