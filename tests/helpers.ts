@@ -42,6 +42,15 @@ export interface Entry {
 
 const bytes = (data: Entry["data"]): Buffer => (Buffer.isBuffer(data) ? data : Buffer.from(typeof data === "string" ? data : JSON.stringify(data, null, 2)));
 
+function crc32(data: Buffer): number {
+  let crc = ~0;
+  for (const b of data) {
+    crc ^= b;
+    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return ~crc >>> 0;
+}
+
 /** A zip archive, in which a name can come twice. */
 export function zip(entries: Record<string, Entry["data"]> | Entry[]): Buffer {
   const list: Entry[] = Array.isArray(entries) ? entries : Object.entries(entries).map(([name, data]) => ({ name, data }));
@@ -56,6 +65,7 @@ export function zip(entries: Record<string, Entry["data"]> | Entry[]): Buffer {
     head.writeUInt32LE(0x04034b50, 0);
     head.writeUInt16LE(e.flags ?? 0, 6);
     head.writeUInt16LE(e.method ?? (e.stored ? 0 : 8), 8);
+    head.writeUInt32LE(raw.length > 100_000 ? 0 : crc32(raw), 14);
     head.writeUInt32LE(packed.length, 18);
     head.writeUInt32LE(raw.length, 22);
     head.writeUInt16LE(name.length, 26);
