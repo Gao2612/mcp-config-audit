@@ -1,6 +1,6 @@
 {
   "name": "mcp-config-audit",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Static auditor for MCP server manifests and deployment configuration: authentication, network binding, permission scope, injectable tool descriptions, unsafe defaults, and capabilities that do not match the stated purpose.",
   "type": "module",
   "bin": {

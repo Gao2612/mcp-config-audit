@@ -32,7 +32,7 @@ test("CA-001: ways to switch authentication off", () => {
 
 test("CA-002: ways to write every interface", () => {
   flags([
-    ...["0", "0x0", "000.000.000.000", "::ffff:0.0.0.0", "0:0:0:0:0:0:0:0", '"0.0.0.0"'].map((v): Case => ["bind-all", args("--host", v)]),
+    ...["0", "0x0", "000.000.000.000", "::ffff:0.0.0.0", "::ffff:0:0", "0:0:0:0:0:0:0:0", '"0.0.0.0"'].map((v): Case => ["bind-all", args("--host", v)]),
     ["bind-all", args('--host="0.0.0.0"')],
     ["bind-all", args("-b", "0.0.0.0:9000")],
     ["bind-all", args("--url", "http://0.0.0.0:9000/mcp")],
