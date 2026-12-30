@@ -231,7 +231,10 @@ class World {
   private readonly rights = new Map<string, Rights>();
   private filled = 0;
   private readonly routes = new Map<string, { route: Named; signIn: boolean; internal: boolean }[]>();
-  private readonly roles = new Map<string, Allowed>();
+  private readonly known = new Map<string, Allowed>();
+  private readonly roles: Role[];
+  private readonly roleNames: Map<string, Role>;
+  private compared = 0;
   /** Who is given a role for the whole cluster: an account by name, every account, or all accounts of a namespace. */
   private readonly holders = new Map<string, Holder[]>();
   private readonly forAll: Holder[] = [];
@@ -251,6 +254,9 @@ class World {
         for (const name of backends(o.node)) push(this.routes, `${o.namespace}/${name}`, route);
       }
     }
+    this.roles = all.flatMap((o) => (o.kind === "ClusterRole" && this.find(o.kind, "", o.name) === o ? [roleOf(o)] : []));
+    this.roles.push(...BUILT_IN.filter((r) => !this.find("ClusterRole", "", r.name)));
+    this.roleNames = new Map(this.roles.map((r) => [r.name, r]));
     for (const binding of all.filter((o) => o.kind === "ClusterRoleBinding")) {
       for (const x of items(get(binding.node, "subjects"))) {
         const who = str(get(x, "name")) ?? "";
@@ -340,38 +346,125 @@ class World {
       const loc = locOf(o.doc, ref ?? o.node);
       const by = `${o.kind} ${o.name} to ${name}`;
       if (everything) return { everything: { value: name === "cluster-admin" ? by : `${by}, which allows everything`, loc } };
-      if (secrets) out.secrets ??= { value: `${by}, which can read all Secrets`, loc };
-      if (detour && (!out.detour || (detour.short && !out.detour.short))) out.detour = { value: `${by}, which can ${detour.can}`, loc, short: detour.short };
+      if (secrets) out.secrets ??= { value: `${by}, which can read all Secrets${from(secrets.role)}`, loc };
+      if (detour && (!out.detour || (detour.short && !out.detour.short))) out.detour = { value: `${by}, which can ${detour.can}${from(detour.role)}`, loc, short: detour.short };
     }
     return out;
   }
 
   private allowed(kind: string, name: string): Allowed {
     const key = `${kind}/${name}`;
-    let found = this.roles.get(key);
+    let found = this.known.get(key);
     if (!found) {
-      const role = this.find(kind, "", name);
-      const rules = items(get(role?.node, "rules"));
-      // A rule counts for the first thing it gives away, since that is what has to be taken out of it.
-      const others = rules.filter((r) => !readsSecrets(r));
-      found = {
-        everything: name === "cluster-admin" || rules.some((r) => ["verbs", "resources", "apiGroups"].every((k) => has(r, k, "*"))),
-        // Kubernetes comes with these two.
-        secrets: others.length < rules.length || (!role && (name === "admin" || name === "edit")),
-        detour: DETOURS.find((d) => others.some((r) => d.by.some(([group, resources, verbs]) => allows(r, group, resources, verbs))))
-      };
-      this.roles.set(key, found);
+      if (name === "cluster-admin") found = { everything: true };
+      else if (kind === "ClusterRole") found = this.together(this.roleNames.get(name));
+      else found = allowedBy(items(get(this.find(kind, "", name)?.node, "rules")));
+      this.known.set(key, found);
     }
     return found;
   }
+
+  /** What a role allows. The cluster fills in the rules of one that is put together from others, whatever is written there. */
+  private together(role: Role | undefined): Allowed {
+    if (!role?.picks) return role?.allows() ?? {};
+    const out: Allowed = {};
+    const seen = new Set([role]);
+    // Roles that are added on the way are gone through as well.
+    for (const { picks, name } of seen) {
+      if (!picks) continue;
+      for (const other of this.roles) {
+        if ((this.compared += seen.has(other) ? 1 : picks.length + 1) > MAX_COMPARED) throw new Error(`more cluster roles are put together from others than are followed, such as ${name.slice(0, 100)}`);
+        if (seen.has(other) || !picks.some((p) => p(other.labels))) continue;
+        seen.add(other);
+        if (other.picks) continue;
+        const { everything, secrets, detour } = other.allows();
+        const by = other.builtIn ? undefined : other.name;
+        out.everything ||= everything;
+        if (secrets) out.secrets ??= { role: by };
+        if (detour && (!out.detour || DETOURS.indexOf(detour.kind) < DETOURS.indexOf(out.detour.kind))) out.detour = { ...detour, role: by };
+      }
+    }
+    return out;
+  }
 }
 
-/** What a role gives away. */
+/** How often roles are compared with what others are put together from. */
+const MAX_COMPARED = 5_000_000;
+
+const from = (role: string | undefined): string => (role === undefined ? "" : ` through ClusterRole ${role}`);
+
+/** What a role gives away, and the role that does where it is put together from others. */
 interface Allowed {
-  everything: boolean;
-  secrets: boolean;
-  detour: Detour | undefined;
+  everything?: boolean | undefined;
+  secrets?: { role?: string | undefined };
+  detour?: { can: string; short: boolean; kind: Detour; role?: string | undefined };
 }
+
+function allowedBy(rules: TNode[]): Allowed {
+  // A rule counts for the first thing it gives away, since that is what has to be taken out of it.
+  const others = rules.filter((r) => !readsSecrets(r));
+  const detour = DETOURS.find((d) => others.some((r) => d.by.some(([group, resources, verbs]) => allows(r, group, resources, verbs))));
+  return {
+    everything: rules.some((r) => ["verbs", "resources", "apiGroups"].every((k) => has(r, k, "*"))),
+    ...(others.length < rules.length ? { secrets: {} } : {}),
+    ...(detour ? { detour: { can: detour.can, short: detour.short, kind: detour } } : {})
+  };
+}
+
+type Labels = Map<string, string>;
+
+interface Role {
+  name: string;
+  labels: Labels;
+  allows: () => Allowed;
+  /** For a role that is put together from the ones with certain labels. */
+  picks?: ((labels: Labels) => boolean)[];
+  builtIn?: boolean;
+}
+
+function roleOf(o: Named): Role {
+  const sum = get(o.node, "aggregationRule");
+  let own: Allowed | undefined;
+  return {
+    name: o.name,
+    labels: pairs(get(get(o.node, "metadata"), "labels")),
+    allows: () => (own ??= allowedBy(items(get(o.node, "rules")))),
+    ...(sum ? { picks: items(get(sum, "clusterRoleSelectors")).map(selectorOf) } : {})
+  };
+}
+
+/** A label selector. One that Kubernetes would not take selects nothing. */
+function selectorOf(node: TNode): (labels: Labels) => boolean {
+  const tests = [...pairs(get(node, "matchLabels"))].map(([k, v]) => (labels: Labels): boolean => labels.get(k) === v);
+  for (const e of items(get(node, "matchExpressions"))) {
+    const key = str(get(e, "key")) ?? "";
+    const operator = str(get(e, "operator"));
+    const values = new Set(items(get(e, "values")).map(str));
+    const valid = operator === "In" || operator === "NotIn" ? values.size > 0 : (operator === "Exists" || operator === "DoesNotExist") && values.size === 0;
+    if (!valid) return () => false;
+    const listed = (labels: Labels): boolean => labels.has(key) && (operator === "Exists" || operator === "DoesNotExist" || values.has(labels.get(key)));
+    tests.push(operator === "In" || operator === "Exists" ? listed : (labels) => !listed(labels));
+  }
+  return (labels) => tests.every((t) => t(labels));
+}
+
+/** The roles that Kubernetes comes with, as far as they matter here: `view` is a part of `edit`, and that is a part of `admin`. */
+const BUILT_IN: Role[] = [
+  { name: "view", part: "edit", sum: "view", allows: {} },
+  { name: "edit", part: "admin", sum: "edit", allows: {} },
+  { name: "admin", sum: "admin", allows: {} },
+  { name: "system:aggregate-to-edit", part: "edit", allows: { secrets: {} } },
+  { name: "cluster-admin", allows: { everything: true } }
+].map(({ name, part, sum, allows }: { name: string; part?: string; sum?: string; allows: Allowed }) => {
+  const to = "rbac.authorization.k8s.io/aggregate-to-";
+  return {
+    name,
+    labels: new Map([["kubernetes.io/bootstrapping", "rbac-defaults"], ...(part ? [[`${to}${part}`, "true"] as [string, string]] : [])]),
+    allows: () => allows,
+    ...(sum ? { picks: [(labels: Labels) => labels.get(`${to}${sum}`) === "true"] } : {}),
+    builtIn: true
+  };
+});
 
 interface Detour {
   can: string;
