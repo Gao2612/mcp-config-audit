@@ -17,6 +17,10 @@ const TOKEN_FORMATS: [string, RegExp][] = [
   ["Groq key", /\bgsk_[A-Za-z\d]{40,}/],
   ["Perplexity key", /\bpplx-[A-Za-z\d]{32,}/],
   ["xAI key", /\bxai-[A-Za-z\d]{40,}/],
+  ["Replicate token", /\br8_[A-Za-z\d]{36,}/],
+  ["Linear API key", /\blin_api_[A-Za-z\d]{35,}/],
+  ["Supabase token", /\bsbp_[a-f\d]{40}\b/i],
+  ["DigitalOcean token", /\bdop_v1_[a-f\d]{64}\b/i],
   ["JWT", /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}/],
   ["private key", /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/]
 ];
