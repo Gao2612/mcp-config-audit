@@ -547,7 +547,8 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
   if (/\.ya?ml$/i.test(name) || job.compose) {
     const compose = job.compose || isComposeFile(name);
     // A template is no YAML until it is filled in, and a chart's templates are read together with its values.
-    const kube = !compose && !chartOf(file, charts) && KUBE_HINT.test(text) && /^apiVersion:/m.test(text) && !isTemplate(text);
+    let kube = !compose && !chartOf(file, charts) && KUBE_HINT.test(text) && /^apiVersion:/m.test(text);
+    const template = kube && isTemplate(text);
     if (!compose && !kube && !SMITHERY.test(name) && !hints(YAML_HINT, text)) return [];
     const parsed = parseYaml(rel, text);
     if (compose) {
@@ -555,8 +556,10 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
       parsed.roots = parsed.roots.map((r) => fill.tree(r));
       if (fill.used.size > 0) filled.set(rel, fill.used);
     }
+    // Text such as `{{ $labels.pod }}` in an alert is no reason to skip the server below it.
+    if (template && parsed.error) kube = false;
     if (kube) {
-      const objects = kubeObjects(parsed.doc, parsed.roots);
+      const objects = kubeObjects(parsed.doc, parsed.roots).filter((o) => !template || !isTemplate(text.slice(o.node.offset, o.end)));
       if (objects.length > 0) append(manifests.at(path.dirname(file)).objects, objects);
     }
     const found = parsed.roots.flatMap((r) => {

@@ -226,3 +226,14 @@ test("kubernetes: a manifest that is too large to read is said so when it matter
   assert.deepEqual(unread({ ...ok, "chart/Chart.yaml": "apiVersion: v2\nname: web\nversion: 1.0.0\n", "chart/templates/a.yaml": yaml(other, open) + pad }), []);
   assert.deepEqual(audit({ target: project({ ...ok, "k8s/all.yaml": yaml(pod()) + pad }), exclude: ["k8s"] }).unread, []);
 });
+
+test("kubernetes: a template in one document leaves the others to be read", () => {
+  const rule = { apiVersion: "monitoring.coreos.com/v1", kind: "PrometheusRule", metadata: { name: "r" }, spec: { groups: [{ name: "g", rules: [{ alert: "A", annotations: { summary: "{{ $labels.pod }} is down" } }] }] } };
+  assert.deepEqual(at(rule, pod(), service({ type: "LoadBalancer" })), OPEN);
+  assert.deepEqual(at(pod(), service({ type: "LoadBalancer" }), rule), OPEN);
+  assert.deepEqual(at({ apiVersion: "v1", kind: "List", items: [pod(), rule, service({ type: "LoadBalancer" })] }), OPEN);
+  // What a template says is not known, and neither is what is left of a file that is no YAML without its values.
+  assert.deepEqual(at(rule, pod({ image: "registry.example/acme/notes-mcp:{{ tag }}" }), service({ type: "LoadBalancer" })), []);
+  const parts = auditFiles({ "a.yaml": `${yaml(pod())}---\n{{- if .Values.open }}\n${yaml(service({ type: "LoadBalancer" }))}{{- end }}\n` });
+  assert.deepEqual([parts.summary.files, parts.unread], [0, []]);
+});
