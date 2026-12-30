@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import zlib from "node:zlib";
 import { isCredentialFile, isKeyFile } from "./credentials.js";
 import { isEnvFile } from "./env.js";
@@ -66,6 +68,49 @@ export function readBundle(zip: Buffer): Bundle {
     }
   }
   return { manifest: unpack(zip, manifest, MAX_ENTRY).toString("utf8"), envFiles, credentialFiles };
+}
+
+/** Files and folders of an unpacked bundle that are looked at. */
+const MAX_SEEN = 100_000;
+
+/** The files for credentials in a bundle that lies there unpacked, by the rules for a packed one. Links are not followed, and folders in `done` are left out. */
+export function unpackedCredentials(dir: string, done: Set<string>, leftOut: (file: string) => boolean): PackedFile[] {
+  const out: PackedFile[] = [];
+  const folders = [""];
+  let left = MAX_TEXT;
+  let seen = 0;
+  for (let at = folders.pop(); at !== undefined; at = folders.pop()) {
+    const here = path.join(dir, at, ".");
+    if (done.has(here)) continue;
+    done.add(here);
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(here, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? 1 : -1));
+    } catch {
+      // The walk through the audited folder said so already.
+    }
+    const python = entries.some((e) => e.name.endsWith(".dist-info") && e.isDirectory());
+    for (const e of entries) {
+      const name = `${at}${e.name}`;
+      if (++seen > MAX_SEEN) return [...out, { name: at, problem: "more files in the bundle than are looked through" }];
+      if (e.isDirectory()) {
+        if (!python && e.name !== ".git" && !PACKAGES.test(`${name}/`) && !leftOut(name)) folders.push(`${name}/`);
+        continue;
+      }
+      if (!e.isFile() || !isCredentialFile(e.name) || leftOut(name)) continue;
+      if (out.length >= MAX_FILES || left <= 0) return [...out, { name, problem: "more keys than are read" }];
+      try {
+        const { size } = fs.statSync(path.join(dir, name));
+        if (size > MAX_ENTRY && isKeyFile(e.name)) continue;
+        if (size > MAX_ENTRY) throw new Error(`larger than ${MAX_ENTRY / 1024 / 1024} MB`);
+        left -= size;
+        out.push({ name, text: fs.readFileSync(path.join(dir, name), "utf8") });
+      } catch (error) {
+        out.push({ name, problem: error instanceof Error ? (error as NodeJS.ErrnoException).code ?? error.message : String(error) });
+      }
+    }
+  }
+  return out;
 }
 
 /** Where the entries are that matter here. */

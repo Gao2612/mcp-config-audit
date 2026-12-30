@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { audit } from "../src/audit.js";
 import { formatJson, formatSarif, formatText } from "../src/report.js";
@@ -233,4 +235,48 @@ test("packed bundles: files that only look like a credential are fine", () => {
   assert.deepEqual(checks(packed(python)), []);
   assert.deepEqual(checks(packed({ ...python, "server/lib/mine.key": PEM })), ["secret-literal:high"]);
   assert.deepEqual(checks(audit({ target: project({ "notes.mcpb": zip({ "manifest.json": manifest(), "server.key": PEM }) }), exclude: ["*.key"] }) ), []);
+});
+
+test("unpacked bundles: a private key and an npm token are reported too", () => {
+  const files = { "notes/manifest.json": manifest(), "notes/server/index.js": "" };
+  const at = (more: Record<string, string | Buffer | object>): string[] => auditFiles({ ...files, ...more }).findings.map((f) => `${f.file}:${f.line} ${f.check}:${f.severity} ${f.server}`);
+  const npmrc = "//npm.example/:_authToken=q7Zt2LmX9vKc4RbN8sWdP3\n";
+  assert.deepEqual(at({ "notes/server/signing.pem": PEM }), ["notes/server/signing.pem:1 secret-literal:high notes"]);
+  assert.deepEqual(at({ "notes/.npmrc": npmrc }), ["notes/.npmrc:1 secret-literal:high notes"]);
+  // Built code is what a bundle holds.
+  assert.deepEqual(at({ "notes/dist/server.key": PEM }), ["notes/dist/server.key:1 secret-literal:high notes"]);
+  assert.deepEqual(at({ "notes/test/server.key": PEM }), ["notes/test/server.key:1 secret-literal:medium notes"]);
+  assert.deepEqual(at({ "notes/id_rsa": LOCKED }), ["notes/id_rsa:1 secret-literal:low notes"]);
+  // What the folders above are called says nothing.
+  const deep = auditFiles({ "examples/notes/manifest.json": manifest(), "examples/notes/server.key": PEM });
+  assert.deepEqual(checks(deep), ["secret-literal:high"]);
+  // One bundle in another is looked through once.
+  assert.equal(at({ "notes/more/manifest.json": manifest(), "notes/more/server.key": PEM }).length, 1);
+  const r = auditFiles({ ...files, "notes/.npmrc": npmrc, "notes/a.key": PEM });
+  assert.ok(![formatText(r), formatJson(r), formatSarif(r)].some((t) => t.includes("LmX9vKc4") || t.includes(PEM.split("\n")[1].slice(0, 12))));
+
+  for (const more of [
+    { "notes/ca.pem": PUBLIC },
+    { "notes/.npmrc": "//npm.example/:_authToken=${NPM_TOKEN}\n" },
+    { "notes/node_modules/x/server.key": PEM },
+    { "notes/server/lib/tornado-6.4.dist-info/METADATA": "", "notes/server/lib/tornado/test/test.key": PEM },
+    { "notes/talk.key": Buffer.alloc(3 * 1024 * 1024, 7) },
+    // Not part of the bundle.
+    { "server.key": PEM, "other/server.key": PEM },
+    // Where it is written, a key can lie there and never be packed.
+    { "notes/server.key": PEM, "notes/.git/HEAD": "ref: refs/heads/main\n" },
+    { "notes/server.key": PEM, "notes/Dockerfile": "FROM scratch\n" }
+  ] as Record<string, string | Buffer>[]) {
+    const found = auditFiles({ ...files, ...more });
+    assert.deepEqual([checks(found).filter((c) => c.startsWith("secret")), found.unread], [[], []], Object.keys(more).join());
+  }
+  assert.deepEqual(checks(audit({ target: project({ ...files, "notes/server.key": PEM }), exclude: ["*.key"] })), []);
+  // A link leads to something that is not in it.
+  const dir = project({ ...files, "keys/server.key": PEM });
+  fs.symlinkSync("../keys/server.key", path.join(dir, "notes/server.key"));
+  fs.symlinkSync("../keys", path.join(dir, "notes/keys"));
+  assert.deepEqual(checks(audit({ target: dir })), []);
+
+  const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`notes/${i}.pem`, PUBLIC]));
+  assert.match(auditFiles({ ...files, ...many }).unread[0].reason, /more keys/);
 });

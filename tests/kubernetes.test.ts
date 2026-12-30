@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
-import { auditFiles, checks } from "./helpers.js";
+import { audit } from "../src/audit.js";
+import { auditFiles, checks, project } from "./helpers.js";
 
 type Json = Record<string, unknown>;
 const pod = (container: Json = {}, spec: Json = {}): Json => ({
@@ -135,7 +138,7 @@ test("kubernetes: an account that can read every Secret in the cluster is report
 
   for (const rule of [pods, secrets({ resourceNames: ["notes-token"] }), secrets({ verbs: ["create", "update", "patch", "delete"] }), secrets({ apiGroups: ["apps"] }), secrets({ apiGroups: ["external-secrets.io"], resources: ["*"] }), secrets({ resources: ["secrets/status", "externalsecrets"] }), secrets({ verbs: [] }), { nonResourceURLs: ["*"], verbs: ["*"] }]) assert.deepEqual(got(rule), [], JSON.stringify(rule));
   // What one rule leaves out is not made up for by another.
-  assert.deepEqual(got(secrets({ verbs: ["create"] }), { ...pods, verbs: ["*"] }), []);
+  assert.deepEqual(got(secrets({ verbs: ["create"] }), { ...pods, resources: ["services"], verbs: ["*"] }), []);
   assert.deepEqual(at(run, bind("view")), []);
   // A role of the chart by such a name says itself what it allows.
   assert.deepEqual(at(run, bind("edit"), { ...role(pods), metadata: { name: "edit" } }), []);
@@ -184,4 +187,96 @@ test("kubernetes: templates and broken or huge manifests are handled", () => {
   const start = Date.now();
   auditFiles({ "all.yaml": yaml(...many) });
   assert.ok(Date.now() - start < 15_000, `${Date.now() - start} ms`);
+});
+
+test("kubernetes: a manifest that is too large to read is said so when it matters", () => {
+  const ok = { "mcp.json": { mcpServers: { ok: { command: "node" } } } };
+  const pad = "# filler\n".repeat(240_000);
+  const note = (name: string, data: string): Json => ({ apiVersion: "v1", kind: "ConfigMap", metadata: { name }, data: { text: data } });
+  const unread = (files: Record<string, string | object>): string[] => {
+    const r = auditFiles(files);
+    assert.equal(r.summary.score, r.unread.length > 0 ? null : 100);
+    return r.unread.map((u) => `${u.file}: ${u.reason}`);
+  };
+  const said = (file: string): string[] => [`${file}: larger than 2 MB`];
+  const open = service({ type: "LoadBalancer" });
+  const other = pod({ image: "nginx:1.27", name: "web" });
+  other.metadata = { name: "web" };
+
+  // The server itself is in it, wherever that is and whatever is around it.
+  for (const text of [yaml(pod()) + pad, pad + yaml(other, pod()), `${yaml(note("x", "{{ $labels.pod }}"), pod())}${pad}`, `${pad}${yaml({ apiVersion: "v1", kind: "List", items: [other, pod()] })}`, (yaml(other, pod()) + pad).replaceAll("\n", "\r\n")]) {
+    assert.deepEqual(unread({ ...ok, "k8s/all.yaml": text }), said("k8s/all.yaml"));
+  }
+  // One object that is too large to look into.
+  assert.deepEqual(unread({ ...ok, "all.yaml": yaml({ apiVersion: "v1", kind: "List", items: [pod(), note("x", "y".repeat(2.2e6))] }) }), said("all.yaml"));
+  // A server is beside it, and what opens it may be in the large file.
+  for (const around of [open, ingress(), { apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: { name: "b" }, subjects: [] }]) {
+    assert.deepEqual(unread({ "k8s/server.yaml": yaml(pod(token)), "k8s/rest.yaml": yaml(around) + pad }), said("k8s/rest.yaml"));
+  }
+
+  // What comes after the part that is looked at is not known.
+  const far = project({ ...ok, "all.yaml": yaml(other), "values.yaml": "a: b\n" });
+  for (const name of ["all.yaml", "values.yaml"]) fs.truncateSync(path.join(far, name), 65 * 1024 * 1024);
+  assert.deepEqual(audit({ target: far }).unread.map((u) => u.file), ["all.yaml"]);
+
+  // Nothing to do with a server.
+  const crd = { apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition", metadata: { name: "notes" } };
+  for (const text of [yaml(other, open) + pad, yaml(note("mcp", "notes-mcp")) + pad, `${yaml(other)}# mcp\n${pad}`, `# mcp\n${pad}`, `name: mcp\n${pad}`]) assert.deepEqual(unread({ ...ok, "k8s/all.yaml": text }), []);
+  assert.deepEqual(unread({ "k8s/server.yaml": yaml(pod(token)), "k8s/crds.yaml": yaml(crd, note("x", "y")) + pad, "web/all.yaml": yaml(other, open) + pad }), []);
+  assert.deepEqual(unread({ ...ok, "chart/Chart.yaml": "apiVersion: v2\nname: web\nversion: 1.0.0\n", "chart/templates/a.yaml": yaml(other, open) + pad }), []);
+  assert.deepEqual(audit({ target: project({ ...ok, "k8s/all.yaml": yaml(pod()) + pad }), exclude: ["k8s"] }).unread, []);
+});
+
+test("kubernetes: a template in one document leaves the others to be read", () => {
+  const rule = { apiVersion: "monitoring.coreos.com/v1", kind: "PrometheusRule", metadata: { name: "r" }, spec: { groups: [{ name: "g", rules: [{ alert: "A", annotations: { summary: "{{ $labels.pod }} is down" } }] }] } };
+  assert.deepEqual(at(rule, pod(), service({ type: "LoadBalancer" })), OPEN);
+  assert.deepEqual(at(pod(), service({ type: "LoadBalancer" }), rule), OPEN);
+  assert.deepEqual(at({ apiVersion: "v1", kind: "List", items: [pod(), rule, service({ type: "LoadBalancer" })] }), OPEN);
+  // What a template says is not known, and neither is what is left of a file that is no YAML without its values.
+  assert.deepEqual(at(rule, pod({ image: "registry.example/acme/notes-mcp:{{ tag }}" }), service({ type: "LoadBalancer" })), []);
+  const parts = auditFiles({ "a.yaml": `${yaml(pod())}---\n{{- if .Values.open }}\n${yaml(service({ type: "LoadBalancer" }))}{{- end }}\n` });
+  assert.deepEqual([parts.summary.files, parts.unread], [0, []]);
+});
+
+test("kubernetes: an account that can get to more rights by a detour is reported", () => {
+  const rbac = { apiVersion: "rbac.authorization.k8s.io/v1" };
+  const bind = (more: Json = {}): Json => ({ ...rbac, kind: "ClusterRoleBinding", metadata: { name: "b" }, roleRef: { kind: "ClusterRole", name: "keeper" }, subjects: [{ kind: "ServiceAccount", name: "notes" }], ...more });
+  const role = (...rules: Json[]): Json => ({ ...rbac, kind: "ClusterRole", metadata: { name: "keeper" }, rules });
+  const can = (apiGroups: string[], resources: string[], verbs: string[], more: Json = {}): Json => ({ apiGroups, resources, verbs, ...more });
+  const run = pod({}, { serviceAccountName: "notes" });
+  const got = (...rules: Json[]): string[] => at(run, bind(), role(...rules));
+  const RBAC = "rbac.authorization.k8s.io";
+  const read = can(["", "apps", "batch"], ["pods", "pods/log", "services", "deployments", "jobs"], ["get", "list", "watch"]);
+  assert.deepEqual(got(read), []);
+
+  for (const rule of [can([RBAC], ["clusterroles"], ["escalate"]), can([RBAC], ["roles", "clusterroles"], ["get", "bind"]), can([RBAC], ["*"], ["*"]), can([""], ["users", "groups"], ["impersonate"]), can([""], ["serviceaccounts"], ["impersonate"]), can([""], ["serviceaccounts/token"], ["create"]), can(["*"], ["*/token"], ["create"]), can([""], ["nodes/proxy"], ["get"])]) {
+    assert.deepEqual(got(read, rule), ["cluster-escalation:high"], JSON.stringify(rule));
+  }
+  // What a server that manages workloads is there for.
+  for (const rule of [can([""], ["pods"], ["create"]), can(["apps"], ["deployments"], ["get", "patch"]), can(["batch"], ["cronjobs"], ["update"]), can(["apps"], ["*"], ["*"]), can([""], ["pods/exec"], ["create"]), can([""], ["pods/attach"], ["get"])]) {
+    assert.deepEqual(got(read, rule), ["cluster-escalation:medium"], JSON.stringify(rule));
+  }
+  // One finding, for what gets furthest.
+  assert.deepEqual(got(can([""], ["pods"], ["create"]), can([RBAC], ["clusterroles"], ["bind"])), ["cluster-escalation:high"]);
+  const evidence = (...rules: Json[]): string[] => auditFiles({ "a.yaml": yaml(run, bind(), role(...rules)) }).findings.map((f) => f.evidence);
+  assert.deepEqual(evidence(can([""], ["pods"], ["create"])), ["ClusterRoleBinding b to keeper, which can start workloads in every namespace"]);
+  // A rule that gives Secrets away counts for that, and another rule for itself.
+  const all = can([""], ["*"], ["*"]);
+  assert.deepEqual(got(all), ["cluster-secrets:high"]);
+  assert.deepEqual(got(all, can(["apps"], ["deployments"], ["create"])), ["cluster-escalation:medium", "cluster-secrets:high"]);
+
+  for (const rule of [
+    can([RBAC], ["clusterroles"], ["get", "list", "create", "update"]),
+    can([RBAC], ["clusterroles"], ["bind"], { resourceNames: ["view"] }),
+    can([""], ["pods/log", "pods/status"], ["get", "create"]),
+    can([""], ["pods"], ["delete"]),
+    can([""], ["nodes", "serviceaccounts", "services", "configmaps"], ["get", "create", "update", "patch"]),
+    can(["apps"], ["deployments/scale"], ["update", "patch"]),
+    can(["apps"], ["pods"], ["create"]),
+    can(["notes.example"], ["*"], ["*"]),
+    can([""], ["*/status"], ["update"])
+  ]) assert.deepEqual(got(rule), [], JSON.stringify(rule));
+  const start = can([""], ["pods"], ["create"]);
+  assert.deepEqual(at(run, bind({ kind: "RoleBinding", metadata: { name: "b", namespace: "tools" } }), role(start)), []);
+  assert.deepEqual(at(run, bind({ subjects: [{ kind: "ServiceAccount", name: "other" }] }), role(start)), []);
 });

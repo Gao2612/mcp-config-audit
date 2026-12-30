@@ -173,6 +173,14 @@ export const CHECKS = {
     falsePositive: "The server is there to manage Secrets in every namespace and only administrators reach it.",
     remediation: "List the resources that the tools need instead of `*`, and leave `secrets` out. Where some are needed, name them in `resourceNames` or use a Role in one namespace."
   },
+  "cluster-escalation": {
+    rule: "CA-003",
+    title: "Server can get to more rights in the Kubernetes cluster than its role names",
+    cwe: "CWE-269",
+    why: "Who can start a pod or run a command in one in every namespace can use the service account and Secrets there. Who can bind roles, act as another account or issue its tokens has all rights of that account.",
+    falsePositive: "The server is there to manage workloads in every namespace and only administrators reach it.",
+    remediation: "Give it a Role in the namespaces it works in, leave out what its tools do not need, and name the objects in `resourceNames` where that works."
+  },
   "runs-as-root": {
     rule: "CA-003",
     title: "Server is started with sudo",

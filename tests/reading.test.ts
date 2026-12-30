@@ -89,7 +89,8 @@ test("padding and escaped keys do not hide a configuration", () => {
   for (const [name, text] of Object.entries({
     ".vscode/settings.json": bad + pad,
     "docker-compose.yml": `services:\n  mcp:\n    image: a\n${pad}`,
-    Dockerfile: `FROM mcp\n${pad}`
+    Dockerfile: `FROM mcp\n${pad}`,
+    "smithery.yaml": `startCommand:\n  type: stdio\n${pad}`
   })) assert.equal(auditFiles({ ...ok, [name]: text }).summary.score, null, name);
   for (const [name, text] of Object.entries({
     "openapi.json": `{"servers": [], "x": "${pad}"}`,

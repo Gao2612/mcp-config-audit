@@ -348,6 +348,13 @@
     ]
   },
   {
+    "path": "should-flag/kubernetes-escalation",
+    "about": "Role without Secrets that can start workloads in every namespace, and so use what is there",
+    "expect": [
+      "cluster-escalation:medium"
+    ]
+  },
+  {
     "path": "should-pass/stdio-local",
     "about": "Local servers limited to project folders",
     "expect": []
@@ -480,6 +487,11 @@
   {
     "path": "should-pass/bundle-public-key",
     "about": "A bundle with a public key, an .npmrc that names a variable, and a test key of a package",
+    "expect": []
+  },
+  {
+    "path": "should-pass/kubernetes-one-namespace",
+    "about": "The same rights in the server's own namespace only",
     "expect": []
   }
 ]

@@ -1,7 +1,7 @@
 import { append } from "./append.js";
 import { applyCommand, INFRASTRUCTURE, MCP_VARIABLE, newServer } from "./extract.js";
 import { makeSetting } from "./settings.js";
-import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode } from "./tree.js";
+import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, parseYaml } from "./tree.js";
 import type { Arg, Loc, Mount, Publish, ServerDecl, Setting } from "./types.js";
 
 /** One object of a manifest, and the file it is written in. */
@@ -25,10 +25,47 @@ export function kubeObjects(doc: TextDoc, roots: TNode[]): KubeObject[] {
   return roots.flatMap((node, i) => {
     const end = roots[i + 1]?.offset ?? doc.text.length + 1;
     if (str(get(node, "kind")) === undefined || str(get(node, "apiVersion")) === undefined) return [];
-    return /List$/.test(str(get(node, "kind")) as string) ? items(get(node, "items")).map((n) => ({ doc, node: n, end })) : [{ doc, node, end }];
+    return /List$/.test(str(get(node, "kind")) as string) ? items(get(node, "items")).map((n, k, all) => ({ doc, node: n, end: all[k + 1]?.offset ?? end })) : [{ doc, node, end }];
   });
 }
 
+/** Whether something in it is for a template engine, comments aside. */
+export function isTemplate(text: string): boolean {
+  return text.includes("{{") && text.replace(/^[ \t]*#.*$/gm, "").includes("{{");
+}
+
+/** What can open a server to others, or give its account more rights. */
+const AROUND = "(?:Service|Ingress|HTTPRoute|IngressRoute|Route|VirtualService|ClusterRole|ClusterRoleBinding)";
+const IS_AROUND = new RegExp(`^kind:[ \\t]*["']?${AROUND}\\b`, "m");
+const HAS_AROUND = new RegExp(`(?<![\\w-])kind["']?:[ \\t]*["']?${AROUND}\\b`);
+const IS_LIST = /^kind:[ \t]*["']?\w*List\b/m;
+
+/**
+ * What a file holds that is too large to be read in full: a server, only what may matter to a server beside it, or neither.
+ * Its documents are looked at one by one, up to `most` characters of those that name MCP.
+ */
+export function largeManifest(file: string, text: string, most: number): "server" | "around" | undefined {
+  let around = false;
+  let left = most;
+  const next = /^---(?=[ \t\r\n]|$)/gm;
+  for (let start = 0; start < text.length; ) {
+    next.lastIndex = start;
+    const end = next.exec(text)?.index ?? text.length;
+    // Lines that say nothing are how a file is made large.
+    const part = text.slice(start, end).replace(/\r\n/g, "\n").replace(/^[ \t]*(?:#.*)?\n/gm, "");
+    start = end + 3;
+    if (part.length < 20 || !KUBE_HINT.test(part) || !/^apiVersion:/m.test(part) || isTemplate(part)) continue;
+    around ||= (IS_LIST.test(part) ? HAS_AROUND : IS_AROUND).test(part);
+    if (!/mcp/i.test(part)) continue;
+    if (part.length > left) return "server";
+    left -= part.length;
+    const { doc, roots } = parseYaml(file, part);
+    if (extractKubernetes(kubeObjects(doc, roots)).length > 0) return "server";
+  }
+  return around ? "around" : undefined;
+}
+
+export const KUBE_HINT = /^kind:[ \t]*["']?[A-Z]/m;
 const WORKLOAD = /^(?:Pod|Deployment|StatefulSet|DaemonSet|ReplicaSet|Job|CronJob)$/;
 /** Published images that are a database and nothing else. */
 const DATABASE = /^(?:postgres(?:ql)?|pgvector|timescaledb|mysql|mariadb|redis|valkey|memcached|mongo(?:db)?)(?::|$)/i;
@@ -139,7 +176,8 @@ function server(owner: Named, pod: Pod, container: TNode, world: World): ServerD
   append(s.publishes, world.doors(owner, pod, container));
   const rights = world.rightsOf(owner, str(get(pod.spec, "serviceAccountName", "serviceAccount")) ?? "default");
   s.clusterAdmin = rights.everything;
-  s.clusterSecrets = rights.everything ? undefined : rights.secrets;
+  s.clusterSecrets = rights.secrets;
+  s.clusterDetour = rights.detour;
   s.dev = doc.file.split("/").slice(0, -1).some((part) => /^(?:tests?|testdata|testing|e2e|fixtures?|evals?|dev|local)$/i.test(part));
   return s;
 }
@@ -193,7 +231,7 @@ class World {
   private readonly rights = new Map<string, Rights>();
   private filled = 0;
   private readonly routes = new Map<string, { route: Named; signIn: boolean; internal: boolean }[]>();
-  private readonly roles = new Map<string, keyof Rights | undefined>();
+  private readonly roles = new Map<string, Allowed>();
   /** Who is given a role for the whole cluster: an account by name, every account, or all accounts of a namespace. */
   private readonly holders = new Map<string, Holder[]>();
   private readonly forAll: Holder[] = [];
@@ -298,27 +336,68 @@ class World {
     for (const { binding: o } of mine) {
       const ref = get(o.node, "roleRef");
       const name = str(get(ref, "name")) ?? "";
-      const given = this.roleRights(str(get(ref, "kind")) ?? "", name);
-      if (given === undefined) continue;
+      const { everything, secrets, detour } = this.allowed(str(get(ref, "kind")) ?? "", name);
       const loc = locOf(o.doc, ref ?? o.node);
-      if (given === "everything") return { everything: { value: `${o.kind} ${o.name} to ${name}${name === "cluster-admin" ? "" : ", which allows everything"}`, loc } };
-      out.secrets ??= { value: `${o.kind} ${o.name} to ${name}, which can read all Secrets`, loc };
+      const by = `${o.kind} ${o.name} to ${name}`;
+      if (everything) return { everything: { value: name === "cluster-admin" ? by : `${by}, which allows everything`, loc } };
+      if (secrets) out.secrets ??= { value: `${by}, which can read all Secrets`, loc };
+      if (detour && (!out.detour || (detour.short && !out.detour.short))) out.detour = { value: `${by}, which can ${detour.can}`, loc, short: detour.short };
     }
     return out;
   }
 
-  private roleRights(kind: string, name: string): keyof Rights | undefined {
+  private allowed(kind: string, name: string): Allowed {
     const key = `${kind}/${name}`;
-    if (!this.roles.has(key)) {
+    let found = this.roles.get(key);
+    if (!found) {
       const role = this.find(kind, "", name);
       const rules = items(get(role?.node, "rules"));
-      if (name === "cluster-admin" || rules.some((r) => ["verbs", "resources", "apiGroups"].every((k) => has(r, k, "*")))) this.roles.set(key, "everything");
-      // Kubernetes comes with these two.
-      else this.roles.set(key, (!role && (name === "admin" || name === "edit")) || rules.some(readsSecrets) ? "secrets" : undefined);
+      // A rule counts for the first thing it gives away, since that is what has to be taken out of it.
+      const others = rules.filter((r) => !readsSecrets(r));
+      found = {
+        everything: name === "cluster-admin" || rules.some((r) => ["verbs", "resources", "apiGroups"].every((k) => has(r, k, "*"))),
+        // Kubernetes comes with these two.
+        secrets: others.length < rules.length || (!role && (name === "admin" || name === "edit")),
+        detour: DETOURS.find((d) => others.some((r) => d.by.some(([group, resources, verbs]) => allows(r, group, resources, verbs))))
+      };
+      this.roles.set(key, found);
     }
-    return this.roles.get(key);
+    return found;
   }
 }
+
+/** What a role gives away. */
+interface Allowed {
+  everything: boolean;
+  secrets: boolean;
+  detour: Detour | undefined;
+}
+
+interface Detour {
+  can: string;
+  /** It leads straight to the rights of any account. */
+  short: boolean;
+  by: [group: string, resources: string[], verbs: string[]][];
+}
+
+/** From the risks of privilege escalation in the Kubernetes documentation on RBAC, those that get furthest first. */
+const DETOURS: Detour[] = [
+  { can: "give roles more rights than it has", short: true, by: [["rbac.authorization.k8s.io", ["roles", "clusterroles"], ["escalate"]]] },
+  { can: "bind any role", short: true, by: [["rbac.authorization.k8s.io", ["roles", "clusterroles"], ["bind"]]] },
+  { can: "act as other users or accounts", short: true, by: [["", ["users", "groups", "serviceaccounts"], ["impersonate"]]] },
+  { can: "issue tokens for every service account", short: true, by: [["", ["serviceaccounts/token"], ["create"]]] },
+  { can: "run commands through every node", short: true, by: [["", ["nodes/proxy"], ["get", "create"]]] },
+  {
+    can: "start workloads in every namespace",
+    short: false,
+    by: [
+      ["", ["pods", "replicationcontrollers"], ["create", "update", "patch"]],
+      ["apps", ["deployments", "statefulsets", "daemonsets", "replicasets"], ["create", "update", "patch"]],
+      ["batch", ["jobs", "cronjobs"], ["create", "update", "patch"]]
+    ]
+  },
+  { can: "run commands in every pod", short: false, by: [["", ["pods/exec", "pods/attach"], ["create", "get"]]] }
+];
 
 interface Holder {
   binding: Named;
@@ -328,14 +407,17 @@ interface Holder {
 interface Rights {
   everything?: Arg;
   secrets?: Arg;
+  detour?: Arg & { short: boolean };
 }
 
 const has = (rule: TNode, key: string, ...any: string[]): boolean => items(get(rule, key)).some((x) => any.includes(str(x) ?? ""));
 
-/** Whether a rule of a role lets its holder read Secrets, and not only some that it names. */
-function readsSecrets(rule: TNode): boolean {
-  return has(rule, "apiGroups", "", "*") && has(rule, "resources", "secrets", "*") && has(rule, "verbs", "get", "list", "watch", "*") && items(get(rule, "resourceNames")).length === 0;
+/** Whether a rule of a role allows this for every object of a kind, and not only for some that it names. */
+function allows(rule: TNode, group: string, resources: string[], verbs: string[]): boolean {
+  return has(rule, "apiGroups", group, "*") && has(rule, "verbs", ...verbs, "*") && has(rule, "resources", "*", ...resources, ...resources.flatMap((r) => (r.includes("/") ? [r.replace(/^.*\//, "*/")] : []))) && items(get(rule, "resourceNames")).length === 0;
 }
+
+const readsSecrets = (rule: TNode): boolean => allows(rule, "", ["secrets"], ["get", "list", "watch"]);
 
 interface Door extends Named {
   selector: [string, string][];

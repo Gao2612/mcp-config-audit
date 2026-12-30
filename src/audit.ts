@@ -4,11 +4,11 @@ import path from "node:path";
 import { readChartArchive } from "./archive.js";
 import { npmCredentials, privateKeys } from "./credentials.js";
 import { CHECKS } from "./checks.js";
-import { readBundle } from "./bundle.js";
+import { readBundle, unpackedCredentials } from "./bundle.js";
 import { examples, isGuide } from "./docs.js";
 import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer } from "./extract.js";
-import { extractKubernetes, type KubeObject, kubeObjects } from "./kubernetes.js";
+import { extractKubernetes, isTemplate, KUBE_HINT, type KubeObject, kubeObjects, largeManifest } from "./kubernetes.js";
 import { chartObjects, chartOf, outerCharts, type Reader } from "./helm.js";
 import { Interpolation, type Lookup } from "./interpolate.js";
 import { evaluate } from "./rules.js";
@@ -27,6 +27,7 @@ export interface AuditOptions {
 }
 
 const MAX_BYTES = 2 * 1024 * 1024;
+const TOO_LARGE = `larger than ${MAX_BYTES / 1024 / 1024} MB`;
 const MAX_PEEK_BYTES = 64 * 1024 * 1024;
 /** How many variables are copied into servers, for a file that starts thousands of them with one long env file. */
 const MAX_FILLED = 200_000;
@@ -35,10 +36,10 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", "targ
 const SKIP_JSON = /^(?:package-lock|npm-shrinkwrap|tsconfig[\w.-]*|composer\.lock|renovate|\.eslintrc|\.prettierrc|turbo|lerna|angular|nx)\.json$|\.tsbuildinfo$/i;
 /** A file without any of these words cannot hold what the extractors look for. */
 const JSON_HINT = /mcpServers|mcp_servers|context_servers|modelcontextprotocol|manifest_version|dxt_version|inputSchema|input_schema|readOnlyHint|"mcp"|"servers"|registryType|registry_type|serverInfo|protocolVersion|chat\.tools\.|enableAllProjectMcpServers|bypassPermissions|mcp__/;
-const KUBE_HINT = /^kind:[ \t]*["']?[A-Z]/m;
 const YAML_HINT = /mcpServers|mcp_servers|context_servers|^extensions:\s*$/m;
 /** Words that settle it, for files too large to read in full. */
 const STRONG_HINT = /mcpServers|mcp_servers|context_servers|modelcontextprotocol|"mcp_config"|enableAllProjectMcpServers/;
+const SMITHERY = /^smithery\.ya?ml$/i;
 const MCP_NAME = /mcp|claude_desktop_config|^server\.json$|^manifest\.json$/i;
 const CLIENT_DIR = /^\.(?:vscode|cursor|claude|codex|gemini|continue|windsurf|roo|kiro|amazonq|zed|cline|opencode|goose|junie|trae|qwen|mcp)$/i;
 
@@ -80,7 +81,7 @@ export function audit(options: AuditOptions): AuditResult {
       if (matters) unread.push({ file: toRelative(base, from), reason: `it takes settings from ${ref.file.slice(0, 200)}, which ${problem}` });
     } else queue.push({ file, compose: true, service: ref.service });
   };
-  const manifests: Manifests = new Map();
+  const manifests = new Manifests();
   const filled: Filled = new Map();
   const charts = new Set(files.filter((file) => path.basename(file) === "Chart.yaml").map((file) => path.dirname(file)));
   const settings = new EnvIndex(base, options.exclude ?? []);
@@ -107,8 +108,23 @@ export function audit(options: AuditOptions): AuditResult {
     }
   };
   for (const job of queue) take(job.file, (rel) => readFile({ ...job, project: started.get(job.file) }, rel, single, projects, unread, refer, manifests, charts, settings, filled));
+  // A bundle can lie in another one.
+  const looked = new Set<string>();
+  for (const [dir, server] of settings.bundles.all()) {
+    const inner = (name: string): string => toRelative(base, path.join(dir, name));
+    for (const f of unpackedCredentials(dir, looked, (name) => settings.leftOut(inner(name)))) {
+      if (f.text === undefined) unread.push({ file: inner(f.name) || ".", reason: `could not be read: ${f.problem ?? "unknown error"}` });
+      else take(path.join(dir, f.name), (rel) => credentialFile(rel, f.name, f.text as string, server));
+    }
+  }
   // Manifests of one folder are applied together.
-  for (const [dir, objects] of manifests) take(dir, () => extractKubernetes(objects));
+  for (const [dir, { objects, large }] of manifests) {
+    take(dir, () => {
+      const found = extractKubernetes(objects);
+      if (found.length > 0) for (const file of large) unread.push({ file, reason: TOO_LARGE });
+      return found;
+    });
+  }
   const budget = { unpacked: MAX_UNPACKED };
   const rivals = new Map<string, string>();
   for (const dir of outerCharts(charts)) take(dir, () => readChart(dir, chartReader(base, options.exclude ?? [], budget), unread, rivals));
@@ -223,8 +239,14 @@ interface Job {
 }
 /** Variables that were filled in, by file and by the path of the value. */
 type Filled = Map<string, Map<string, Set<string>>>;
-/** Kubernetes objects by folder. */
-type Manifests = Map<string, KubeObject[]>;
+/** Kubernetes objects by folder, and the files there that were too large to be read. */
+class Manifests extends Map<string, { objects: KubeObject[]; large: string[] }> {
+  at(dir: string): { objects: KubeObject[]; large: string[] } {
+    const here = this.get(dir) ?? { objects: [], large: [] };
+    this.set(dir, here);
+    return here;
+  }
+}
 type Refer = (from: string, ref: ComposeRef, matters: boolean) => void;
 
 function isFile(file: string): boolean {
@@ -470,7 +492,7 @@ function realPath(file: string): string | undefined {
 
 /** A name that says what the file is, so leaving it out has to be mentioned. */
 function isTelling(name: string): boolean {
-  return MCP_NAME.test(name) || isComposeFile(name) || /^smithery\.ya?ml$/i.test(name);
+  return MCP_NAME.test(name) || isComposeFile(name) || SMITHERY.test(name);
 }
 
 function isDockerfile(name: string): boolean {
@@ -479,6 +501,16 @@ function isDockerfile(name: string): boolean {
 
 function isCandidate(name: string): boolean {
   return (/\.(?:json|jsonc|json5)$/i.test(name) && !SKIP_JSON.test(name)) || /\.ya?ml$/i.test(name) || /\.toml$/i.test(name) || isDockerfile(name) || /\.(?:mcpb|dxt)$/i.test(name) || isGuide(name) || isEnvFile(name);
+}
+
+function readStart(file: string, bytes: number): string {
+  const data = Buffer.alloc(bytes);
+  const fd = fs.openSync(file, "r");
+  try {
+    return data.toString("utf8", 0, fs.readSync(fd, data, 0, bytes, 0));
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[], refer: Refer, manifests: Manifests, charts: Set<string>, settings: EnvIndex, filled: Filled): ServerDecl[] {
@@ -490,9 +522,15 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
     const size = fs.statSync(file).size;
     if (size > MAX_BYTES) {
       // Padding is a cheap way to be skipped, so what a large file is about still counts.
-      const peek = size <= MAX_PEEK_BYTES ? fs.readFileSync(file, "utf8") : "";
-      const about = isComposeFile(name) || isDockerfile(name) || job.compose ? /mcp/i.test(peek) || projects.isMcp(path.dirname(file)) : hints(STRONG_HINT, peek);
-      if (single || MCP_NAME.test(name) || about || (peek === "" && isTelling(name))) unread.push({ file: rel, reason: `larger than ${MAX_BYTES / 1024 / 1024} MB` });
+      const peek = readStart(file, Math.min(size, MAX_PEEK_BYTES));
+      const compose = isComposeFile(name) || job.compose;
+      let about = compose || isDockerfile(name) ? /mcp/i.test(peek) || projects.isMcp(path.dirname(file)) : hints(STRONG_HINT, peek);
+      if (!about && !compose && /\.ya?ml$/i.test(name) && !chartOf(file, charts)) {
+        const holds = largeManifest(rel, peek, MAX_BYTES);
+        about = holds === "server" || (size > MAX_PEEK_BYTES && KUBE_HINT.test(peek));
+        if (holds === "around") manifests.at(path.dirname(file)).large.push(rel);
+      }
+      if (single || MCP_NAME.test(name) || SMITHERY.test(name) || about || (size > MAX_PEEK_BYTES && isTelling(name))) unread.push({ file: rel, reason: TOO_LARGE });
       return [];
     }
     const bytes = fs.readFileSync(file);
@@ -518,18 +556,20 @@ function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex
   if (/\.ya?ml$/i.test(name) || job.compose) {
     const compose = job.compose || isComposeFile(name);
     // A template is no YAML until it is filled in, and a chart's templates are read together with its values.
-    const kube = !compose && !chartOf(file, charts) && KUBE_HINT.test(text) && /^apiVersion:/m.test(text) && !text.replace(/^[ \t]*#.*$/gm, "").includes("{{");
-    if (!compose && !kube && !/^smithery\.ya?ml$/i.test(name) && !hints(YAML_HINT, text)) return [];
+    let kube = !compose && !chartOf(file, charts) && KUBE_HINT.test(text) && /^apiVersion:/m.test(text);
+    const template = kube && isTemplate(text);
+    if (!compose && !kube && !SMITHERY.test(name) && !hints(YAML_HINT, text)) return [];
     const parsed = parseYaml(rel, text);
     if (compose) {
       const fill = new Interpolation(settings.project([...(job.project === undefined ? [] : [job.project]), path.dirname(file)]));
       parsed.roots = parsed.roots.map((r) => fill.tree(r));
       if (fill.used.size > 0) filled.set(rel, fill.used);
     }
+    // Text such as `{{ $labels.pod }}` in an alert is no reason to skip the server below it.
+    if (template && parsed.error) kube = false;
     if (kube) {
-      const objects = kubeObjects(parsed.doc, parsed.roots);
-      const dir = path.dirname(file);
-      if (objects.length > 0) append((manifests.get(dir) ?? manifests.set(dir, []).get(dir)) as KubeObject[], objects);
+      const objects = kubeObjects(parsed.doc, parsed.roots).filter((o) => !template || !isTemplate(text.slice(o.node.offset, o.end)));
+      if (objects.length > 0) append(manifests.at(path.dirname(file)).objects, objects);
     }
     const found = parsed.roots.flatMap((r) => {
       if (!compose && !(single && props(r).some((p) => p.key === "services"))) return extractServers(parsed.doc, r, name);
@@ -570,7 +610,7 @@ function readGuide(text: string, rel: string, inMcpProject: boolean): ServerDecl
 function readEnvFile(file: string, rel: string, inMcpProject: boolean, env: EnvIndex, unread: SkippedFile[]): ServerDecl[] {
   const found = env.read(file);
   if (found === undefined) {
-    if (inMcpProject) unread.push({ file: rel, reason: `could not be opened, or is larger than ${MAX_BYTES / 1024 / 1024} MB` });
+    if (inMcpProject) unread.push({ file: rel, reason: `could not be opened, or is ${TOO_LARGE}` });
     return [];
   }
   const bundle = isEnvTemplate(path.basename(file)) ? undefined : env.bundles.startedWith(file);
@@ -690,7 +730,7 @@ function readPacked(file: string, rel: string, env: EnvIndex, unread: SkippedFil
       const at = `${rel}!/${f.name}`;
       if (env.leftOut(at)) continue;
       if (f.text === undefined) unread.push({ file: at, reason: `could not be read: ${f.problem ?? "unknown error"}` });
-      else packed.push(...credentialFile(at, f.text, main?.name));
+      else packed.push(...credentialFile(at, f.name, f.text, main?.name));
     }
     // They are here, so nothing has to be said about files that were not found.
     for (const s of servers) s.settings = s.settings.filter((x) => !namesEnvFile(x) || !here.has(inBundle(x.value as string)));
@@ -745,11 +785,11 @@ function bundleEnv(rel: string, { set, shown }: ReturnType<typeof readEnv>, main
 }
 
 /** A file that everyone gets who installs the bundle, and that no one but its author should have. */
-function credentialFile(rel: string, text: string, server: string | undefined): ServerDecl[] {
+function credentialFile(rel: string, inside: string, text: string, server: string | undefined): ServerDecl[] {
   const doc = makeDoc(rel, text);
   const name = path.posix.basename(rel);
   const settings = name === ".npmrc" ? npmCredentials(doc) : [];
-  const forTests = /(?:^|\/)(?:__tests__|tests?|testdata|fixtures?|mocks?|examples?|samples?)\//i.test(rel.slice(rel.indexOf("!/") + 1));
+  const forTests = /(?:^|\/)(?:__tests__|tests?|testdata|fixtures?|mocks?|examples?|samples?)\//i.test(inside);
   const keys = name === ".npmrc" ? [] : privateKeys(doc).map((k) => ({ ...k, forTests }));
   const loc = settings[0]?.loc ?? keys[0]?.loc;
   return loc ? [{ ...newServer(server ?? name, "credential-file", { ...loc }), settings, privateKeys: keys, packed: { file: rel, secretsOnly: true } }] : [];
@@ -763,6 +803,10 @@ class UnpackedBundles {
   add(dir: string, manifest: ParsedDoc, servers: ServerDecl[]): void {
     const found = started(manifest, servers);
     if (found.main && !this.isSource(dir)) this.known.set(dir, { ...found, left: MAX_LOADED });
+  }
+
+  all(): [string, string][] {
+    return [...this.known].map(([dir, { main }]) => [dir, main?.name ?? path.basename(dir)]);
   }
 
   /** How the server is started that looks at this env file. */
