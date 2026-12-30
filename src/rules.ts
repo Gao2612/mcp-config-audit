@@ -202,6 +202,7 @@ function scope(s: ServerDecl, add: Add): void {
   for (const o of s.isolationOff) add("isolation-off", /unconfined|label/i.test(o.value) ? "medium" : "high", "high", o.loc, o.value);
   if (s.clusterAdmin) add("cluster-admin", "high", "high", s.clusterAdmin.loc, s.clusterAdmin.value);
   if (s.clusterSecrets) add("cluster-secrets", "high", "high", s.clusterSecrets.loc, s.clusterSecrets.value);
+  if (s.clusterDetour) add("cluster-escalation", s.clusterDetour.short ? "high" : "medium", "high", s.clusterDetour.loc, s.clusterDetour.value);
   if (s.elevated) add("runs-as-root", "high", "high", s.elevated, "sudo");
 
   for (const x of s.settings) {

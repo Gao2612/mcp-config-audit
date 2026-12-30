@@ -176,7 +176,8 @@ function server(owner: Named, pod: Pod, container: TNode, world: World): ServerD
   append(s.publishes, world.doors(owner, pod, container));
   const rights = world.rightsOf(owner, str(get(pod.spec, "serviceAccountName", "serviceAccount")) ?? "default");
   s.clusterAdmin = rights.everything;
-  s.clusterSecrets = rights.everything ? undefined : rights.secrets;
+  s.clusterSecrets = rights.secrets;
+  s.clusterDetour = rights.detour;
   s.dev = doc.file.split("/").slice(0, -1).some((part) => /^(?:tests?|testdata|testing|e2e|fixtures?|evals?|dev|local)$/i.test(part));
   return s;
 }
@@ -230,7 +231,7 @@ class World {
   private readonly rights = new Map<string, Rights>();
   private filled = 0;
   private readonly routes = new Map<string, { route: Named; signIn: boolean; internal: boolean }[]>();
-  private readonly roles = new Map<string, keyof Rights | undefined>();
+  private readonly roles = new Map<string, Allowed>();
   /** Who is given a role for the whole cluster: an account by name, every account, or all accounts of a namespace. */
   private readonly holders = new Map<string, Holder[]>();
   private readonly forAll: Holder[] = [];
@@ -335,27 +336,68 @@ class World {
     for (const { binding: o } of mine) {
       const ref = get(o.node, "roleRef");
       const name = str(get(ref, "name")) ?? "";
-      const given = this.roleRights(str(get(ref, "kind")) ?? "", name);
-      if (given === undefined) continue;
+      const { everything, secrets, detour } = this.allowed(str(get(ref, "kind")) ?? "", name);
       const loc = locOf(o.doc, ref ?? o.node);
-      if (given === "everything") return { everything: { value: `${o.kind} ${o.name} to ${name}${name === "cluster-admin" ? "" : ", which allows everything"}`, loc } };
-      out.secrets ??= { value: `${o.kind} ${o.name} to ${name}, which can read all Secrets`, loc };
+      const by = `${o.kind} ${o.name} to ${name}`;
+      if (everything) return { everything: { value: name === "cluster-admin" ? by : `${by}, which allows everything`, loc } };
+      if (secrets) out.secrets ??= { value: `${by}, which can read all Secrets`, loc };
+      if (detour && (!out.detour || (detour.short && !out.detour.short))) out.detour = { value: `${by}, which can ${detour.can}`, loc, short: detour.short };
     }
     return out;
   }
 
-  private roleRights(kind: string, name: string): keyof Rights | undefined {
+  private allowed(kind: string, name: string): Allowed {
     const key = `${kind}/${name}`;
-    if (!this.roles.has(key)) {
+    let found = this.roles.get(key);
+    if (!found) {
       const role = this.find(kind, "", name);
       const rules = items(get(role?.node, "rules"));
-      if (name === "cluster-admin" || rules.some((r) => ["verbs", "resources", "apiGroups"].every((k) => has(r, k, "*")))) this.roles.set(key, "everything");
-      // Kubernetes comes with these two.
-      else this.roles.set(key, (!role && (name === "admin" || name === "edit")) || rules.some(readsSecrets) ? "secrets" : undefined);
+      // A rule counts for the first thing it gives away, since that is what has to be taken out of it.
+      const others = rules.filter((r) => !readsSecrets(r));
+      found = {
+        everything: name === "cluster-admin" || rules.some((r) => ["verbs", "resources", "apiGroups"].every((k) => has(r, k, "*"))),
+        // Kubernetes comes with these two.
+        secrets: others.length < rules.length || (!role && (name === "admin" || name === "edit")),
+        detour: DETOURS.find((d) => others.some((r) => d.by.some(([group, resources, verbs]) => allows(r, group, resources, verbs))))
+      };
+      this.roles.set(key, found);
     }
-    return this.roles.get(key);
+    return found;
   }
 }
+
+/** What a role gives away. */
+interface Allowed {
+  everything: boolean;
+  secrets: boolean;
+  detour: Detour | undefined;
+}
+
+interface Detour {
+  can: string;
+  /** It leads straight to the rights of any account. */
+  short: boolean;
+  by: [group: string, resources: string[], verbs: string[]][];
+}
+
+/** From the risks of privilege escalation in the Kubernetes documentation on RBAC, those that get furthest first. */
+const DETOURS: Detour[] = [
+  { can: "give roles more rights than it has", short: true, by: [["rbac.authorization.k8s.io", ["roles", "clusterroles"], ["escalate"]]] },
+  { can: "bind any role", short: true, by: [["rbac.authorization.k8s.io", ["roles", "clusterroles"], ["bind"]]] },
+  { can: "act as other users or accounts", short: true, by: [["", ["users", "groups", "serviceaccounts"], ["impersonate"]]] },
+  { can: "issue tokens for every service account", short: true, by: [["", ["serviceaccounts/token"], ["create"]]] },
+  { can: "run commands through every node", short: true, by: [["", ["nodes/proxy"], ["get", "create"]]] },
+  {
+    can: "start workloads in every namespace",
+    short: false,
+    by: [
+      ["", ["pods", "replicationcontrollers"], ["create", "update", "patch"]],
+      ["apps", ["deployments", "statefulsets", "daemonsets", "replicasets"], ["create", "update", "patch"]],
+      ["batch", ["jobs", "cronjobs"], ["create", "update", "patch"]]
+    ]
+  },
+  { can: "run commands in every pod", short: false, by: [["", ["pods/exec", "pods/attach"], ["create", "get"]]] }
+];
 
 interface Holder {
   binding: Named;
@@ -365,14 +407,17 @@ interface Holder {
 interface Rights {
   everything?: Arg;
   secrets?: Arg;
+  detour?: Arg & { short: boolean };
 }
 
 const has = (rule: TNode, key: string, ...any: string[]): boolean => items(get(rule, key)).some((x) => any.includes(str(x) ?? ""));
 
-/** Whether a rule of a role lets its holder read Secrets, and not only some that it names. */
-function readsSecrets(rule: TNode): boolean {
-  return has(rule, "apiGroups", "", "*") && has(rule, "resources", "secrets", "*") && has(rule, "verbs", "get", "list", "watch", "*") && items(get(rule, "resourceNames")).length === 0;
+/** Whether a rule of a role allows this for every object of a kind, and not only for some that it names. */
+function allows(rule: TNode, group: string, resources: string[], verbs: string[]): boolean {
+  return has(rule, "apiGroups", group, "*") && has(rule, "verbs", ...verbs, "*") && has(rule, "resources", "*", ...resources, ...resources.flatMap((r) => (r.includes("/") ? [r.replace(/^.*\//, "*/")] : []))) && items(get(rule, "resourceNames")).length === 0;
 }
+
+const readsSecrets = (rule: TNode): boolean => allows(rule, "", ["secrets"], ["get", "list", "watch"]);
 
 interface Door extends Named {
   selector: [string, string][];

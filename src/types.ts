@@ -140,6 +140,8 @@ export interface ServerDecl {
   clusterAdmin: Arg | undefined;
   /** Set when a manifest lets it read every Secret in the cluster, and no more than that is known. */
   clusterSecrets: Arg | undefined;
+  /** Set when a manifest lets it do something in the whole cluster that leads to more rights. */
+  clusterDetour: (Arg & { short: boolean }) | undefined;
   /** The server runs in a container, so its listen address is the container's. */
   container: boolean;
   /** Settings also come from somewhere this file does not show, such as an env file that is not here. */
