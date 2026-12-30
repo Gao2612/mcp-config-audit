@@ -4,7 +4,7 @@ import path from "node:path";
 import { readChartArchive } from "./archive.js";
 import { npmCredentials, privateKeys } from "./credentials.js";
 import { CHECKS } from "./checks.js";
-import { readBundle } from "./bundle.js";
+import { readBundle, unpackedCredentials } from "./bundle.js";
 import { examples, isGuide } from "./docs.js";
 import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer } from "./extract.js";
@@ -108,6 +108,15 @@ export function audit(options: AuditOptions): AuditResult {
     }
   };
   for (const job of queue) take(job.file, (rel) => readFile({ ...job, project: started.get(job.file) }, rel, single, projects, unread, refer, manifests, charts, settings, filled));
+  // A bundle can lie in another one.
+  const looked = new Set<string>();
+  for (const [dir, server] of settings.bundles.all()) {
+    const inner = (name: string): string => toRelative(base, path.join(dir, name));
+    for (const f of unpackedCredentials(dir, looked, (name) => settings.leftOut(inner(name)))) {
+      if (f.text === undefined) unread.push({ file: inner(f.name) || ".", reason: `could not be read: ${f.problem ?? "unknown error"}` });
+      else take(path.join(dir, f.name), (rel) => credentialFile(rel, f.name, f.text as string, server));
+    }
+  }
   // Manifests of one folder are applied together.
   for (const [dir, { objects, large }] of manifests) {
     take(dir, () => {
@@ -721,7 +730,7 @@ function readPacked(file: string, rel: string, env: EnvIndex, unread: SkippedFil
       const at = `${rel}!/${f.name}`;
       if (env.leftOut(at)) continue;
       if (f.text === undefined) unread.push({ file: at, reason: `could not be read: ${f.problem ?? "unknown error"}` });
-      else packed.push(...credentialFile(at, f.text, main?.name));
+      else packed.push(...credentialFile(at, f.name, f.text, main?.name));
     }
     // They are here, so nothing has to be said about files that were not found.
     for (const s of servers) s.settings = s.settings.filter((x) => !namesEnvFile(x) || !here.has(inBundle(x.value as string)));
@@ -776,11 +785,11 @@ function bundleEnv(rel: string, { set, shown }: ReturnType<typeof readEnv>, main
 }
 
 /** A file that everyone gets who installs the bundle, and that no one but its author should have. */
-function credentialFile(rel: string, text: string, server: string | undefined): ServerDecl[] {
+function credentialFile(rel: string, inside: string, text: string, server: string | undefined): ServerDecl[] {
   const doc = makeDoc(rel, text);
   const name = path.posix.basename(rel);
   const settings = name === ".npmrc" ? npmCredentials(doc) : [];
-  const forTests = /(?:^|\/)(?:__tests__|tests?|testdata|fixtures?|mocks?|examples?|samples?)\//i.test(rel.slice(rel.indexOf("!/") + 1));
+  const forTests = /(?:^|\/)(?:__tests__|tests?|testdata|fixtures?|mocks?|examples?|samples?)\//i.test(inside);
   const keys = name === ".npmrc" ? [] : privateKeys(doc).map((k) => ({ ...k, forTests }));
   const loc = settings[0]?.loc ?? keys[0]?.loc;
   return loc ? [{ ...newServer(server ?? name, "credential-file", { ...loc }), settings, privateKeys: keys, packed: { file: rel, secretsOnly: true } }] : [];
@@ -794,6 +803,10 @@ class UnpackedBundles {
   add(dir: string, manifest: ParsedDoc, servers: ServerDecl[]): void {
     const found = started(manifest, servers);
     if (found.main && !this.isSource(dir)) this.known.set(dir, { ...found, left: MAX_LOADED });
+  }
+
+  all(): [string, string][] {
+    return [...this.known].map(([dir, { main }]) => [dir, main?.name ?? path.basename(dir)]);
   }
 
   /** How the server is started that looks at this env file. */
