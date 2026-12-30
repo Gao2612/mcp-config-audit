@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
-import { auditFiles, checks } from "./helpers.js";
+import { audit } from "../src/audit.js";
+import { auditFiles, checks, project } from "./helpers.js";
 
 type Json = Record<string, unknown>;
 const pod = (container: Json = {}, spec: Json = {}): Json => ({
@@ -184,4 +187,42 @@ test("kubernetes: templates and broken or huge manifests are handled", () => {
   const start = Date.now();
   auditFiles({ "all.yaml": yaml(...many) });
   assert.ok(Date.now() - start < 15_000, `${Date.now() - start} ms`);
+});
+
+test("kubernetes: a manifest that is too large to read is said so when it matters", () => {
+  const ok = { "mcp.json": { mcpServers: { ok: { command: "node" } } } };
+  const pad = "# filler\n".repeat(240_000);
+  const note = (name: string, data: string): Json => ({ apiVersion: "v1", kind: "ConfigMap", metadata: { name }, data: { text: data } });
+  const unread = (files: Record<string, string | object>): string[] => {
+    const r = auditFiles(files);
+    assert.equal(r.summary.score, r.unread.length > 0 ? null : 100);
+    return r.unread.map((u) => `${u.file}: ${u.reason}`);
+  };
+  const said = (file: string): string[] => [`${file}: larger than 2 MB`];
+  const open = service({ type: "LoadBalancer" });
+  const other = pod({ image: "nginx:1.27", name: "web" });
+  other.metadata = { name: "web" };
+
+  // The server itself is in it, wherever that is and whatever is around it.
+  for (const text of [yaml(pod()) + pad, pad + yaml(other, pod()), `${yaml(note("x", "{{ $labels.pod }}"), pod())}${pad}`, `${pad}${yaml({ apiVersion: "v1", kind: "List", items: [other, pod()] })}`, (yaml(other, pod()) + pad).replaceAll("\n", "\r\n")]) {
+    assert.deepEqual(unread({ ...ok, "k8s/all.yaml": text }), said("k8s/all.yaml"));
+  }
+  // One object that is too large to look into.
+  assert.deepEqual(unread({ ...ok, "all.yaml": yaml({ apiVersion: "v1", kind: "List", items: [pod(), note("x", "y".repeat(2.2e6))] }) }), said("all.yaml"));
+  // A server is beside it, and what opens it may be in the large file.
+  for (const around of [open, ingress(), { apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: { name: "b" }, subjects: [] }]) {
+    assert.deepEqual(unread({ "k8s/server.yaml": yaml(pod(token)), "k8s/rest.yaml": yaml(around) + pad }), said("k8s/rest.yaml"));
+  }
+
+  // What comes after the part that is looked at is not known.
+  const far = project({ ...ok, "all.yaml": yaml(other), "values.yaml": "a: b\n" });
+  for (const name of ["all.yaml", "values.yaml"]) fs.truncateSync(path.join(far, name), 65 * 1024 * 1024);
+  assert.deepEqual(audit({ target: far }).unread.map((u) => u.file), ["all.yaml"]);
+
+  // Nothing to do with a server.
+  const crd = { apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition", metadata: { name: "notes" } };
+  for (const text of [yaml(other, open) + pad, yaml(note("mcp", "notes-mcp")) + pad, `${yaml(other)}# mcp\n${pad}`, `# mcp\n${pad}`, `name: mcp\n${pad}`]) assert.deepEqual(unread({ ...ok, "k8s/all.yaml": text }), []);
+  assert.deepEqual(unread({ "k8s/server.yaml": yaml(pod(token)), "k8s/crds.yaml": yaml(crd, note("x", "y")) + pad, "web/all.yaml": yaml(other, open) + pad }), []);
+  assert.deepEqual(unread({ ...ok, "chart/Chart.yaml": "apiVersion: v2\nname: web\nversion: 1.0.0\n", "chart/templates/a.yaml": yaml(other, open) + pad }), []);
+  assert.deepEqual(audit({ target: project({ ...ok, "k8s/all.yaml": yaml(pod()) + pad }), exclude: ["k8s"] }).unread, []);
 });

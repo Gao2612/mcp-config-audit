@@ -1,7 +1,7 @@
 import { append } from "./append.js";
 import { applyCommand, INFRASTRUCTURE, MCP_VARIABLE, newServer } from "./extract.js";
 import { makeSetting } from "./settings.js";
-import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode } from "./tree.js";
+import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, parseYaml } from "./tree.js";
 import type { Arg, Loc, Mount, Publish, ServerDecl, Setting } from "./types.js";
 
 /** One object of a manifest, and the file it is written in. */
@@ -25,10 +25,47 @@ export function kubeObjects(doc: TextDoc, roots: TNode[]): KubeObject[] {
   return roots.flatMap((node, i) => {
     const end = roots[i + 1]?.offset ?? doc.text.length + 1;
     if (str(get(node, "kind")) === undefined || str(get(node, "apiVersion")) === undefined) return [];
-    return /List$/.test(str(get(node, "kind")) as string) ? items(get(node, "items")).map((n) => ({ doc, node: n, end })) : [{ doc, node, end }];
+    return /List$/.test(str(get(node, "kind")) as string) ? items(get(node, "items")).map((n, k, all) => ({ doc, node: n, end: all[k + 1]?.offset ?? end })) : [{ doc, node, end }];
   });
 }
 
+/** Whether something in it is for a template engine, comments aside. */
+export function isTemplate(text: string): boolean {
+  return text.includes("{{") && text.replace(/^[ \t]*#.*$/gm, "").includes("{{");
+}
+
+/** What can open a server to others, or give its account more rights. */
+const AROUND = "(?:Service|Ingress|HTTPRoute|IngressRoute|Route|VirtualService|ClusterRole|ClusterRoleBinding)";
+const IS_AROUND = new RegExp(`^kind:[ \\t]*["']?${AROUND}\\b`, "m");
+const HAS_AROUND = new RegExp(`(?<![\\w-])kind["']?:[ \\t]*["']?${AROUND}\\b`);
+const IS_LIST = /^kind:[ \t]*["']?\w*List\b/m;
+
+/**
+ * What a file holds that is too large to be read in full: a server, only what may matter to a server beside it, or neither.
+ * Its documents are looked at one by one, up to `most` characters of those that name MCP.
+ */
+export function largeManifest(file: string, text: string, most: number): "server" | "around" | undefined {
+  let around = false;
+  let left = most;
+  const next = /^---(?=[ \t\r\n]|$)/gm;
+  for (let start = 0; start < text.length; ) {
+    next.lastIndex = start;
+    const end = next.exec(text)?.index ?? text.length;
+    // Lines that say nothing are how a file is made large.
+    const part = text.slice(start, end).replace(/\r\n/g, "\n").replace(/^[ \t]*(?:#.*)?\n/gm, "");
+    start = end + 3;
+    if (part.length < 20 || !KUBE_HINT.test(part) || !/^apiVersion:/m.test(part) || isTemplate(part)) continue;
+    around ||= (IS_LIST.test(part) ? HAS_AROUND : IS_AROUND).test(part);
+    if (!/mcp/i.test(part)) continue;
+    if (part.length > left) return "server";
+    left -= part.length;
+    const { doc, roots } = parseYaml(file, part);
+    if (extractKubernetes(kubeObjects(doc, roots)).length > 0) return "server";
+  }
+  return around ? "around" : undefined;
+}
+
+export const KUBE_HINT = /^kind:[ \t]*["']?[A-Z]/m;
 const WORKLOAD = /^(?:Pod|Deployment|StatefulSet|DaemonSet|ReplicaSet|Job|CronJob)$/;
 /** Published images that are a database and nothing else. */
 const DATABASE = /^(?:postgres(?:ql)?|pgvector|timescaledb|mysql|mariadb|redis|valkey|memcached|mongo(?:db)?)(?::|$)/i;
