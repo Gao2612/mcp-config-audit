@@ -280,3 +280,56 @@ test("kubernetes: an account that can get to more rights by a detour is reported
   assert.deepEqual(at(run, bind({ kind: "RoleBinding", metadata: { name: "b", namespace: "tools" } }), role(start)), []);
   assert.deepEqual(at(run, bind({ subjects: [{ kind: "ServiceAccount", name: "other" }] }), role(start)), []);
 });
+
+test("kubernetes: a role that is put together from others counts for what they allow", () => {
+  const rbac = { apiVersion: "rbac.authorization.k8s.io/v1" };
+  const bind = (name: string): Json => ({ ...rbac, kind: "ClusterRoleBinding", metadata: { name: "b" }, roleRef: { kind: "ClusterRole", name }, subjects: [{ kind: "ServiceAccount", name: "notes" }] });
+  const part = (name: string, labels: Json, ...rules: Json[]): Json => ({ ...rbac, kind: "ClusterRole", metadata: { name, labels }, rules });
+  const sum = (selectors: Json[], more: Json = {}): Json => ({ ...rbac, kind: "ClusterRole", metadata: { name: "all" }, aggregationRule: { clusterRoleSelectors: selectors }, rules: [], ...more });
+  const secrets = { apiGroups: [""], resources: ["secrets"], verbs: ["get", "list"] };
+  const pods = { apiGroups: [""], resources: ["pods"], verbs: ["get", "list"] };
+  const start = { apiGroups: ["apps"], resources: ["deployments"], verbs: ["create"] };
+  const run = pod({}, { serviceAccountName: "notes" });
+  const picks = { matchLabels: { "notes.example/part": "yes" } };
+  const yes = { "notes.example/part": "yes", team: "a" };
+  const got = (...objects: Json[]): string[] => at(run, bind("all"), ...objects);
+
+  assert.deepEqual(got(sum([picks]), part("p", yes, pods), part("s", yes, secrets)), ["cluster-secrets:high"]);
+  assert.deepEqual(got(part("s", yes, secrets), part("d", yes, start), sum([picks])), ["cluster-escalation:medium", "cluster-secrets:high"]);
+  assert.deepEqual(got(sum([picks]), part("s", yes, { apiGroups: ["*"], resources: ["*"], verbs: ["*"] })), ["cluster-admin:high"]);
+  const e = (key: string, operator: string, values?: string[]): Json => ({ matchExpressions: [{ key, operator, ...(values ? { values } : {}) }] });
+  for (const selector of [{ matchLabels: { team: "a" } }, { ...picks, ...e("team", "NotIn", ["b"]) }, { ...picks, ...e("team", "Exists") }, { ...picks, ...e("x", "DoesNotExist") }, e("team", "In", ["a", "b"]), e("team", "Exists")]) {
+    assert.deepEqual(got(sum([{ matchLabels: { no: "one" } }, selector]), part("s", yes, secrets)), ["cluster-secrets:high"], JSON.stringify(selector));
+  }
+  // `cluster-admin` is a role like any other, so what leaves nothing out takes it in.
+  for (const selector of [{}, e("x", "DoesNotExist"), e("team", "NotIn", ["b"])]) assert.deepEqual(got(sum([selector])), ["cluster-admin:high"], JSON.stringify(selector));
+  // Through a role that is itself put together, and around in a circle.
+  const chain = [sum([{ matchLabels: { a: "1" } }]), { ...sum([picks]), metadata: { name: "mid", labels: { a: "1" } } }];
+  assert.deepEqual(got(...chain, part("s", yes, secrets)), ["cluster-secrets:high"]);
+  assert.deepEqual(got({ ...sum([picks]), metadata: { name: "all", labels: yes } }, part("p", yes, pods)), []);
+
+  // The finding says which role it comes from.
+  const r = auditFiles({ "a.yaml": yaml(run, bind("all"), sum([picks]), part("s", yes, secrets)) });
+  assert.deepEqual(r.findings.map((f) => f.evidence), ["ClusterRoleBinding b to all, which can read all Secrets through ClusterRole s"]);
+
+  // Kubernetes puts `view`, `edit` and `admin` together this way.
+  const to = (name: string): Json => ({ [`rbac.authorization.k8s.io/aggregate-to-${name}`]: "true" });
+  assert.deepEqual(at(run, bind("view"), part("s", to("view"), secrets)), ["cluster-secrets:high"]);
+  assert.deepEqual(at(run, bind("view"), part("d", to("view"), start)), ["cluster-escalation:medium"]);
+  // What it comes with has the labels too.
+  assert.deepEqual(got(sum([{ matchLabels: to("edit") }])), ["cluster-secrets:high"]);
+
+  for (const objects of [
+    [sum([picks]), part("p", yes, pods), part("s", { "notes.example/part": "no" }, secrets)],
+    [sum([{ ...picks, ...e("team", "In", ["b"]) }]), part("s", yes, secrets)],
+    [sum([{ ...picks, ...e("team", "NotIn", ["a"]) }, { ...picks, ...e("team", "DoesNotExist") }, e("team", "Like", ["a"]), e("team", "In")]), part("s", yes, secrets)],
+    [sum([]), part("s", yes, secrets)],
+    [sum([{ matchLabels: to("view") }]), part("s", to("edit"), secrets)],
+    // The cluster writes the rules, whatever the manifest says.
+    [sum([picks], { rules: [secrets] }), part("p", yes, pods)]
+  ]) assert.deepEqual(got(...objects), [], JSON.stringify(objects));
+  assert.deepEqual(at(run, bind("view"), part("s", to("edit"), secrets)), []);
+  assert.deepEqual(at(run, bind("view"), part("s", to("view"), pods)), []);
+  // A role of one namespace is no part of it.
+  assert.deepEqual(got(sum([picks]), { ...part("s", yes, secrets), kind: "Role" }), []);
+});
