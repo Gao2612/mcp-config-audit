@@ -278,5 +278,42 @@ test("unpacked bundles: a private key and an npm token are reported too", () => 
   assert.deepEqual(checks(audit({ target: dir })), []);
 
   const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`notes/${i}.pem`, PUBLIC]));
-  assert.match(auditFiles({ ...files, ...many }).unread[0].reason, /more keys/);
+  assert.match(auditFiles({ ...files, ...many }).unread[0].reason, /more env files and keys/);
+});
+
+test("unpacked bundles: an env file in the built code is read like any other", () => {
+  const files = (entry: string, more: Record<string, string>, config: object = {}): Record<string, string> => ({
+    "manifest.json": JSON.stringify({ ...manifest({ args: [`\${__dirname}/${entry}`], ...config }), server: { type: "node", entry_point: entry, mcp_config: { command: "node", args: [`\${__dirname}/${entry}`], ...config } } }),
+    [entry]: "",
+    ...more
+  });
+  const pack = (f: Record<string, string>): string[] => checks(auditFiles({ "notes.mcpb": zip(Object.entries(f).map(([name, data]) => ({ name, data }))) }));
+  const both = (f: Record<string, string>, expected: string[], about = ""): void => {
+    assert.deepEqual(pack(f), expected, `packed ${about}`);
+    assert.deepEqual(checks(auditFiles(f)), expected, `unpacked ${about}`);
+    assert.deepEqual(checks(auditFiles(Object.fromEntries(Object.entries(f).map(([k, v]) => [`extensions/notes/${k}`, v])))), expected, `in a folder ${about}`);
+  };
+  const secret = `GITHUB_TOKEN=${KEY}\n`;
+  for (const dir of ["dist", "build", "out", "server/dist/config"]) both(files("server/index.js", { [`${dir}/.env`]: secret }), ["secret-literal:high"], dir);
+  // Beside the server's code it is what the server is started with.
+  both(files("dist/index.js", { "dist/.env": "AUTH_ENABLED=false\nHOST=0.0.0.0\n" }), ["auth-disabled:medium", "bind-all:medium"]);
+  both(files("dist/index.js", { "build/prod.env": "AUTH_ENABLED=false\n" }, { args: ["--env-file=${__dirname}/build/prod.env", "${__dirname}/dist/index.js"] }), ["auth-disabled:medium"]);
+
+  // The manifest has the last word, and elsewhere only credentials count.
+  both(files("dist/index.js", { "dist/.env": "AUTH_ENABLED=false\n" }, { env: { AUTH_ENABLED: "true" } }), []);
+  both(files("server/index.js", { "dist/.env": "AUTH_ENABLED=false\nHOST=0.0.0.0\n" }), []);
+  both(files("dist/index.js", { "dist/.env": "GITHUB_TOKEN=${GITHUB_TOKEN}\nAPI_KEY=your-api-key\n" }), []);
+  both(files("dist/index.js", { "dist/node_modules/x/.env": secret, "node_modules/x/dist/.env": secret }), []);
+
+  const f = files("dist/index.js", { "dist/.env": secret });
+  const r = auditFiles(f);
+  assert.deepEqual(r.findings.map((x) => [x.file, x.line, x.server]), [["dist/.env", 1, "notes"]]);
+  assert.ok(![formatText(r), formatJson(r), formatSarif(r)].some((t) => t.includes(KEY.slice(6))));
+  assert.deepEqual(checks(audit({ target: project(f), exclude: ["dist"] })), []);
+  assert.match(auditFiles({ ...f, "dist/.env": "A=1\n".repeat(600_000) }).unread[0].reason, /larger than 2 MB/);
+  // Once, also where another configuration names it.
+  assert.deepEqual(checks(auditFiles({ ...f, "mcp.json": JSON.stringify({ mcpServers: { s: { command: "node", args: ["dist/index.js"], envFile: "dist/.env" } } }) })), ["secret-literal:high"]);
+  // Built code outside of a bundle is left out, and so is the one of a source tree.
+  assert.deepEqual(checks(auditFiles({ "package.json": "{}", "dist/.env": secret })), []);
+  assert.deepEqual(checks(auditFiles({ ...f, ".git/HEAD": "ref: refs/heads/main\n" })), []);
 });

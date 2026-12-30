@@ -4,7 +4,7 @@ import path from "node:path";
 import { readChartArchive } from "./archive.js";
 import { npmCredentials, privateKeys } from "./credentials.js";
 import { CHECKS } from "./checks.js";
-import { readBundle, unpackedCredentials } from "./bundle.js";
+import { readBundle, unpackedFiles } from "./bundle.js";
 import { examples, isGuide } from "./docs.js";
 import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer } from "./extract.js";
@@ -110,11 +110,18 @@ export function audit(options: AuditOptions): AuditResult {
   for (const job of queue) take(job.file, (rel) => readFile({ ...job, project: started.get(job.file) }, rel, single, projects, unread, refer, manifests, charts, settings, filled));
   // A bundle can lie in another one.
   const looked = new Set<string>();
-  for (const [dir, server] of settings.bundles.all()) {
+  const walked = new Set(envFiles);
+  for (const [dir, main] of settings.bundles.all()) {
     const inner = (name: string): string => toRelative(base, path.join(dir, name));
-    for (const f of unpackedCredentials(dir, looked, (name) => settings.leftOut(inner(name)))) {
-      if (f.text === undefined) unread.push({ file: inner(f.name) || ".", reason: `could not be read: ${f.problem ?? "unknown error"}` });
-      else take(path.join(dir, f.name), (rel) => credentialFile(rel, f.name, f.text as string, server));
+    // Built code is left out of the walk, but here it is what everyone gets. Env files elsewhere come later.
+    for (const f of unpackedFiles(dir, looked, (name) => walked.has(path.join(dir, name)) || settings.leftOut(inner(name)))) {
+      const file = path.join(dir, f.name);
+      const text = f.text;
+      if (text === undefined) {
+        const at = inner(f.name) || ".";
+        if (!unread.some((u) => u.file === at)) unread.push({ file: at, reason: `could not be read: ${f.problem ?? "unknown error"}` });
+      } else if (!isEnvFile(path.basename(file))) take(file, (rel) => credentialFile(rel, f.name, text, main.name));
+      else if (!settings.used.has(file)) take(file, (rel) => bundleEnv(rel, readEnv(makeDoc(rel, text)), main, settings.bundles.startedWith(file) !== undefined));
     }
   }
   // Manifests of one folder are applied together.
@@ -805,8 +812,8 @@ class UnpackedBundles {
     if (found.main && !this.isSource(dir)) this.known.set(dir, { ...found, left: MAX_LOADED });
   }
 
-  all(): [string, string][] {
-    return [...this.known].map(([dir, { main }]) => [dir, main?.name ?? path.basename(dir)]);
+  all(): [string, ServerDecl][] {
+    return [...this.known].flatMap(([dir, { main }]) => (main ? [[dir, main] as [string, ServerDecl]] : []));
   }
 
   /** How the server is started that looks at this env file. */

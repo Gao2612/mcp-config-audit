@@ -73,8 +73,8 @@ export function readBundle(zip: Buffer): Bundle {
 /** Files and folders of an unpacked bundle that are looked at. */
 const MAX_SEEN = 100_000;
 
-/** The files for credentials in a bundle that lies there unpacked, by the rules for a packed one. Links are not followed, and folders in `done` are left out. */
-export function unpackedCredentials(dir: string, done: Set<string>, leftOut: (file: string) => boolean): PackedFile[] {
+/** The env files and files for credentials in a bundle that lies there unpacked, by the rules for a packed one. Links are not followed, and folders in `done` are left out. */
+export function unpackedFiles(dir: string, done: Set<string>, leftOut: (file: string) => boolean): PackedFile[] {
   const out: PackedFile[] = [];
   const folders = [""];
   let left = MAX_TEXT;
@@ -86,8 +86,8 @@ export function unpackedCredentials(dir: string, done: Set<string>, leftOut: (fi
     let entries: fs.Dirent[] = [];
     try {
       entries = fs.readdirSync(here, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? 1 : -1));
-    } catch {
-      // The walk through the audited folder said so already.
+    } catch (error) {
+      out.push({ name: at, problem: `${(error as NodeJS.ErrnoException).code ?? "error"}` });
     }
     const python = entries.some((e) => e.name.endsWith(".dist-info") && e.isDirectory());
     for (const e of entries) {
@@ -97,8 +97,8 @@ export function unpackedCredentials(dir: string, done: Set<string>, leftOut: (fi
         if (!python && e.name !== ".git" && !PACKAGES.test(`${name}/`) && !leftOut(name)) folders.push(`${name}/`);
         continue;
       }
-      if (!e.isFile() || !isCredentialFile(e.name) || leftOut(name)) continue;
-      if (out.length >= MAX_FILES || left <= 0) return [...out, { name, problem: "more keys than are read" }];
+      if (!e.isFile() || !(isEnvFile(e.name) || isCredentialFile(e.name)) || leftOut(name)) continue;
+      if (out.length >= MAX_FILES || left <= 0) return [...out, { name, problem: "more env files and keys than are read" }];
       try {
         const { size } = fs.statSync(path.join(dir, name));
         if (size > MAX_ENTRY && isKeyFile(e.name)) continue;
