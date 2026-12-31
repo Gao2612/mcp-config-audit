@@ -6,7 +6,7 @@ import { isPublicPassword, isPublicUrl } from "./demo.js";
 import { inspectText } from "./modelText.js";
 import { classifySecret, isSecretName, knownToken, looksRandom, mask, redact, showSetting, urlSecret } from "./secrets.js";
 import { asBool, makeSetting, positionals, toggle } from "./settings.js";
-import type { Confidence, Loc, Mount, ServerDecl, Setting, Severity } from "./types.js";
+import type { Aside, Confidence, Loc, Mount, ServerDecl, Setting, Severity } from "./types.js";
 
 export interface Hit {
   check: CheckId;
@@ -26,7 +26,22 @@ function atMost(severity: Severity, cap: Severity): Severity {
 
 export function evaluate(s: ServerDecl): Hit[] {
   const hits: Hit[] = [];
-  const add: Add = (check, severity, confidence, loc, evidence) => {
+  const add = adder(s, hits);
+  authentication(s, add);
+  binding(s, add);
+  scope(s, add);
+  modelText(s, add);
+  defaults(s, add);
+  purpose(s, add);
+  startCommand(s, add);
+  for (const x of s.aside) credentialsAside(s, x, hits);
+  // One open address without a token is one thing to fix, also where a file only sets variables.
+  if (s.kind === "env-file" && hits.some((h) => h.check === "no-auth-exposed" && h.severity !== "low")) return hits.filter((h) => h.check !== "bind-all");
+  return hits;
+}
+
+function adder(s: ServerDecl, hits: Hit[]): Add {
+  return (check, severity, confidence, loc, evidence) => {
     let sev = severity;
     // A script or entry for development runs on the author's machine, not on a user's.
     if (s.dev && !check.startsWith("text-") && !check.startsWith("secret-")) sev = atMost(sev, "low");
@@ -49,16 +64,17 @@ export function evaluate(s: ServerDecl): Hit[] {
     if (s.disabled && !check.startsWith("secret-")) sev = "low";
     hits.push({ check, severity: sev, confidence, loc, evidence });
   };
-  authentication(s, add);
-  binding(s, add);
-  scope(s, add);
-  modelText(s, add);
-  defaults(s, add);
-  purpose(s, add);
-  startCommand(s, add);
-  // One open address without a token is one thing to fix, also where a file only sets variables.
-  if (s.kind === "env-file" && hits.some((h) => h.check === "no-auth-exposed" && h.severity !== "low")) return hits.filter((h) => h.check !== "bind-all");
-  return hits;
+}
+
+/** What the server does not get opens nothing, but whoever has the file has the credential in it. */
+function credentialsAside(s: ServerDecl, { kind, example, settings, beside }: Aside, hits: Hit[]): void {
+  const file: ServerDecl = { ...s, kind, example, settings: beside, aside: [] };
+  const add = adder(file, hits);
+  for (const x of settings) {
+    credential(file, x, (check, ...rest) => {
+      if (check !== "secret-common") add(check, ...rest);
+    }, showSetting(x.name, x.value), false);
+  }
 }
 
 // ------------------------------------------------------------ CA-001, CA-002

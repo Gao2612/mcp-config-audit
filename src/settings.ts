@@ -20,6 +20,14 @@ export function makeSetting(name: string, value: string | undefined, origin: Set
   return { key: normalizeKey(name), name, value: clean, origin, loc };
 }
 
+/** The ones that a later setting of the same name takes the place of, unless it says the same. */
+export function replaced(all: Setting[], kept: ReadonlyMap<string, Setting>): Setting[] {
+  return all.filter((x) => {
+    const last = kept.get(x.name);
+    return x.value !== undefined && x.value !== "" && last !== x && last?.value !== x.value;
+  });
+}
+
 const ENV_TOKEN = /^([A-Za-z_]\w*)=(.*)$/s;
 
 /** Reads `--name value`, `--name=value`, `NAME=value` and bare flags. */

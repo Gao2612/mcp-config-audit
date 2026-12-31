@@ -1,7 +1,7 @@
 import { isUnconfined, readContainerRun, readDockerfile, readPort, readVolume, splitCommand, unwrapShell } from "./container.js";
 import { openDoors } from "./facts.js";
 import { isSecretName } from "./secrets.js";
-import { applyShellDefaults, makeSetting, normalizeKey, settingsFromArgs } from "./settings.js";
+import { applyShellDefaults, makeSetting, normalizeKey, replaced, settingsFromArgs } from "./settings.js";
 import { append } from "./append.js";
 import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, type TProp } from "./tree.js";
 import type { Arg, Loc, ModelText, Publish, ServerDecl, ServerKind, Setting, ToolDecl, ToolParam } from "./types.js";
@@ -42,6 +42,7 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     dev: false,
     example: undefined,
     packed: undefined,
+    aside: [],
     privateKeys: [],
     again: false,
     disabled: false,
@@ -49,6 +50,10 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     optionalAuth: [],
     declaresNoAuth: undefined
   };
+}
+
+export function setAside(s: ServerDecl, kind: ServerKind, settings: Setting[], beside: Setting[], example?: ServerDecl["example"]): void {
+  if (settings.length > 0) s.aside.push({ kind, example, settings, beside });
 }
 
 /** Everything a JSON or YAML document says about MCP servers. Empty when it is about something else. */
@@ -653,12 +658,15 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean,
     const every = (key: string): TNode[] => stack.flatMap((x) => get(x, key) ?? []);
     const image = str(last("image")) ?? "";
     // A variable set again replaces the one it extends.
-    const env = [...new Map(every("environment").flatMap((x) => toSettings(doc, x, "env")).map((x) => [x.name, x])).values()];
+    const env = new Map(every("environment").flatMap((x) => toSettings(doc, x, "env")).map((x) => [x.name, x]));
+    // One that `<<` brings in is replaced as a whole.
+    const all = stack.flatMap((x) => props(x).filter((e) => e.key === "environment")).flatMap((e) => toSettings(doc, e.value, "env"));
     const words = [...toArgs(doc, last("entrypoint")), ...toArgs(doc, last("command"))];
 
     const s = newServer(p.key, "compose", locAt(doc, p.offset, p.value.path));
     s.container = true;
-    append(s.settings, env);
+    append(s.settings, [...env.values()]);
+    setAside(s, "compose", replaced(all, env), all);
     if (image) s.args.push({ value: image, loc: locOf(doc, last("image") as TNode) });
     applyCommand(s, words);
     s.container = true;

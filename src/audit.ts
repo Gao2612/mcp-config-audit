@@ -8,7 +8,7 @@ import { readBundle, unpackedFiles } from "./bundle.js";
 import { decode } from "./decode.js";
 import { examples, isGuide } from "./docs.js";
 import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
-import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer } from "./extract.js";
+import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer, setAside } from "./extract.js";
 import { extractKubernetes, isTemplate, KUBE_HINT, type KubeObject, kubeObjects, largeManifest } from "./kubernetes.js";
 import { chartObjects, chartOf, outerCharts, type Reader } from "./helm.js";
 import { Interpolation, type Lookup } from "./interpolate.js";
@@ -145,7 +145,7 @@ export function audit(options: AuditOptions): AuditResult {
   for (const file of envFiles) if (!settings.used.has(file)) take(file, (rel) => readEnvFile(file, rel, single || projects.isMcp(path.dirname(file)), settings, unread));
 
   const guides = new Set(audited.filter((a) => a.kinds.includes("documentation")).map((a) => a.file));
-  const all = foldExamples(inOrder(dropTwins(hits, rivals)), guides);
+  const all = foldExamples(inOrder(dropTwins(once(hits), rivals)), guides);
   const min = options.minSeverity ? SEVERITY_RANK[options.minSeverity] : 0;
   const findings = all.filter((f) => SEVERITY_RANK[f.severity] >= min);
   const bySeverity: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
@@ -213,6 +213,17 @@ function collect(servers: ServerDecl[], filled: Filled): Finding[] {
     }
   }
   return foldHints([...out.values()]);
+}
+
+/** Two servers can be started with one env file, and what is wrong in it is one thing to fix. */
+function once(findings: Finding[]): Finding[] {
+  const out = new Map<string, Finding>();
+  for (const f of findings) {
+    const key = `${f.check}|${f.file}|${f.line}|${f.column}|${f.evidence}`;
+    const old = out.get(key);
+    if (!old || SEVERITY_RANK[old.severity] < SEVERITY_RANK[f.severity]) out.set(key, f);
+  }
+  return [...out.values()];
 }
 
 function inOrder(findings: Finding[]): Finding[] {
@@ -670,6 +681,7 @@ function readEnvFile(file: string, rel: string, inMcpProject: boolean, env: EnvI
   append(s.settings, about);
   append(s.shown, found.shown.filter(relevant));
   if (isEnvTemplate(path.basename(file))) s.example = "plain";
+  setAside(s, "env-file", found.earlier.filter(relevant), found.set, s.example);
   return [s];
 }
 
@@ -699,8 +711,8 @@ class EnvIndex {
       return undefined;
     }
     const local = !isEnvTemplate(path.basename(file)) && staysLocal(file, this.git);
-    const { set, shown } = readEnv(makeDoc(toRelative(this.base, file), text));
-    return { set: set.map((x) => ({ ...x, local })), shown };
+    const { set, earlier, shown } = readEnv(makeDoc(toRelative(this.base, file), text));
+    return { set: set.map((x) => ({ ...x, local })), earlier: earlier.map((x) => ({ ...x, local })), shown };
   }
 
   fresh(): EnvIndex {
@@ -733,14 +745,16 @@ class EnvIndex {
     for (const ref of [...s.envFiles].reverse()) {
       const file = this.find(ref.value, path.dirname(from));
       const found = file && this.read(file);
-      if (!file || !found || (this.filled += found.set.length + found.shown.length) > MAX_FILLED) {
+      if (!file || !found || (this.filled += found.set.length + found.earlier.length + found.shown.length) > MAX_FILLED) {
         // Any command can name a file that is not here, so that alone makes nothing less severe.
         if (ref.fromCommand) s.missingEnvFile = ref.value;
         else if (s.unseenSettings !== CLIENT_SIGN_IN) s.unseenSettings = "an env file";
         continue;
       }
       this.used.add(file);
-      for (const x of found.set) if (!names.has(x.name)) s.settings.push(x);
+      const over: Setting[] = [];
+      for (const x of found.set) (names.has(x.name) ? over : s.settings).push(x);
+      setAside(s, "env-file", [...over, ...found.earlier], found.set, isEnvTemplate(path.basename(file)) ? "plain" : undefined);
       for (const x of found.set) names.add(x.name);
       append(s.shown, found.shown);
     }
@@ -820,13 +834,14 @@ function inBundle(ref: string): string {
  * anything else only where the server looks, and only as far as the manifest does not set it.
  * It never makes a finding in the manifest go away, since the server may not read it.
  */
-function bundleEnv(rel: string, { set, shown }: ReturnType<typeof readEnv>, main: ServerDecl | undefined, loaded: boolean): ServerDecl[] {
+function bundleEnv(rel: string, { set, earlier, shown }: ReturnType<typeof readEnv>, main: ServerDecl | undefined, loaded: boolean): ServerDecl[] {
   if (set.length === 0) return [];
   const name = path.posix.basename(rel);
   const make = (settings: Setting[], secretsOnly: boolean): ServerDecl => ({
     ...newServer(main?.name ?? name, "env-file", { ...set[0].loc }),
     settings,
-    packed: { file: rel, secretsOnly }
+    packed: { file: rel, secretsOnly },
+    aside: earlier.length > 0 ? [{ kind: "env-file", example: isEnvTemplate(name) ? "plain" : undefined, settings: earlier, beside: set }] : []
   });
   if (!loaded) return [{ ...make(set, true), example: isEnvTemplate(name) ? "plain" : undefined }];
   const names = new Set(main?.settings.filter((x) => x.origin === "env").map((x) => x.name));

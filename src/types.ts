@@ -104,6 +104,15 @@ export type ServerKind =
   | "credential-file"
   | "kubernetes";
 
+/** Settings of one file that something else sets again. */
+export interface Aside {
+  kind: ServerKind;
+  example: ServerDecl["example"];
+  settings: Setting[];
+  /** Everything the file sets. */
+  beside: Setting[];
+}
+
 /** One MCP server as one file describes it. */
 export interface ServerDecl {
   name: string;
@@ -152,6 +161,8 @@ export interface ServerDecl {
   missingEnvFile: string | undefined;
   /** Env files it is started with, a later one before an earlier one. */
   envFiles: (Arg & { fromCommand?: boolean })[];
+  /** Settings written where it is started that do not reach it. A credential in them can be read all the same. */
+  aside: Aside[];
   /** Private keys in a file that comes with it. */
   privateKeys: (Arg & { locked: boolean; forTests: boolean })[];
   /** An env file inside a bundle, read together with the manifest. Only what is in the file is reported for it. */

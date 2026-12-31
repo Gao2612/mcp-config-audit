@@ -171,6 +171,14 @@ test("kubernetes: settings are followed into config maps and secrets", () => {
   assert.deepEqual(checks(r), ["secret-literal:high"]);
   assert.ok(!JSON.stringify(r).includes(key));
   assert.deepEqual(at(uses, secret({ stringData: { GITHUB_TOKEN: "${GITHUB_TOKEN}" } })), []);
+  // What the container or a later entry sets instead does not take it out of the manifest.
+  const fixed = [{ name: "GITHUB_TOKEN", value: "x" }];
+  assert.deepEqual(at(pod({ ...from, env: fixed }), config({ GITHUB_TOKEN: key })), ["secret-literal:high"]);
+  assert.deepEqual(at(pod({ envFrom: [{ secretRef: { name: "notes" } }], env: fixed }), secret({ stringData: { GITHUB_TOKEN: key } })), ["secret-literal:high"]);
+  assert.deepEqual(at(pod({ env: [{ name: "GITHUB_TOKEN", value: key }, ...fixed] })), ["secret-literal:high"]);
+  assert.deepEqual(at(uses, secret({ data: { GITHUB_TOKEN: Buffer.from(key).toString("base64") }, stringData: { GITHUB_TOKEN: "x" } })), ["secret-literal:high"]);
+  assert.deepEqual(at(pod({ ...from, env: fixed }), config({ GITHUB_TOKEN: "<token>", AUTH_ENABLED: "true" })), []);
+  assert.deepEqual(at(pod({ ...from, env: [{ name: "DB_PASSWORD", value: "${DB}" }] }), config({ DB_PASSWORD: "changeme" })), []);
   // A binary token, or a value that is no base64 yet, is still set; an empty one is not.
   for (const v of [Buffer.from([0, 255, 1, 254]).toString("base64"), "<token>"]) assert.deepEqual(at(uses, secret({ data: { MCP_AUTH_TOKEN: v } }), lb), ["service-open:medium"], v);
   assert.deepEqual(at(uses, secret({ data: { MCP_AUTH_TOKEN: "" } }), lb), OPEN);
