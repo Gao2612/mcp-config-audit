@@ -30,6 +30,7 @@ export interface AuditOptions {
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const TOO_LARGE = `larger than ${MAX_BYTES / 1024 / 1024} MB`;
+const UNREADABLE = `could not be opened, or is ${TOO_LARGE}`;
 const MAX_PEEK_BYTES = 64 * 1024 * 1024;
 /** How many variables are copied into servers, for a file that starts thousands of them with one long env file. */
 const MAX_FILLED = 200_000;
@@ -143,6 +144,11 @@ export function audit(options: AuditOptions): AuditResult {
   for (const dir of outerCharts(charts)) take(dir, () => readChart(dir, chartReader(base, options.exclude ?? [], budget), unread, rivals));
   // What a server above was started with was looked at there, with the rest of what it is started with.
   for (const file of envFiles) if (!settings.used.has(file)) take(file, (rel) => readEnvFile(file, rel, single || projects.isMcp(path.dirname(file)), settings, unread));
+
+  for (const file of settings.missed) {
+    const rel = toRelative(base, file);
+    if (!unread.some((u) => u.file === rel)) unread.push({ file: rel, reason: UNREADABLE });
+  }
 
   const guides = new Set(audited.filter((a) => a.kinds.includes("documentation")).map((a) => a.file));
   const all = foldExamples(inOrder(dropTwins(once(hits), rivals)), guides);
@@ -620,12 +626,16 @@ function readText(job: Job, rel: string, text: string, { single, projects, unrea
     if (!compose && !kube && !SMITHERY.test(name) && !hints(YAML_HINT, text)) return [];
     const parsed = parseYaml(rel, text);
     if (compose) {
-      const known = settings.project([...(job.project === undefined ? [] : [job.project]), path.dirname(file)]);
+      const folders = [...(job.project === undefined ? [] : [job.project]), path.dirname(file)];
+      const known = settings.project(folders);
       const fill = new Interpolation((name) => {
         const from = known(name);
         return from && (from.setting.value ?? "");
       });
-      source = (s) => fromProject(s, fill.asked, known);
+      source = (s) => {
+        settings.need(folders);
+        fromProject(s, fill.asked, known);
+      };
       parsed.roots = parsed.roots.map((r) => fill.tree(r));
       if (fill.used.size > 0) filled.set(rel, fill.used);
     }
@@ -675,7 +685,7 @@ function readGuide(text: string, rel: string, inMcpProject: boolean): ServerDecl
 function readEnvFile(file: string, rel: string, inMcpProject: boolean, env: EnvIndex, unread: SkippedFile[]): ServerDecl[] {
   const found = env.read(file);
   if (found === undefined) {
-    if (inMcpProject) unread.push({ file: rel, reason: `could not be opened, or is ${TOO_LARGE}` });
+    if (inMcpProject) unread.push({ file: rel, reason: UNREADABLE });
     return [];
   }
   const bundle = isEnvTemplate(path.basename(file)) ? undefined : env.bundles.startedWith(file);
@@ -712,6 +722,8 @@ type Project = (name: string) => { setting: Setting; beside: Setting[] } | undef
 /** Env files that servers are started with. */
 class EnvIndex {
   readonly used = new Set<string>();
+  /** Here, and named by a server, but not to be read. */
+  readonly missed = new Set<string>();
   private readonly known = new Map<string, ReturnType<typeof readEnv> | undefined>();
   private readonly git = new Map<string, Buffer | undefined>();
   private readonly named = new Map<string, Map<string, Setting>>();
@@ -747,12 +759,21 @@ class EnvIndex {
     return excluded(rel, this.exclude);
   }
 
-  /** What the .env of a Compose project says, the first folder that knows a name first. */
-  project(folders: string[]): Project {
-    const files = [...new Set(folders)].flatMap((dir) => {
+  private beside(folders: string[]): string[] {
+    return [...new Set(folders)].flatMap((dir) => {
       const file = path.join(dir, ".env");
       return isFile(file) && !outside(this.base, file) && !excluded(toRelative(this.base, file), this.exclude) ? [file] : [];
     });
+  }
+
+  /** Compose reads them whether or not anything is filled in from them. */
+  need(folders: string[]): void {
+    for (const file of this.beside(folders)) if (!this.read(file)) this.missed.add(file);
+  }
+
+  /** What the .env of a Compose project says, the first folder that knows a name first. */
+  project(folders: string[]): Project {
+    const files = this.beside(folders);
     return (name) => {
       for (const file of files) {
         if (!this.named.has(file)) this.named.set(file, new Map(this.read(file)?.set.map((x) => [x.name, x])));
@@ -769,6 +790,7 @@ class EnvIndex {
     for (const ref of [...s.envFiles].reverse()) {
       const file = this.find(ref.value, path.dirname(from));
       const found = file && this.read(file);
+      if (file && !found) this.missed.add(file);
       if (!file || !found || (this.filled += found.set.length + found.earlier.length + found.shown.length) > MAX_FILLED) {
         // Any command can name a file that is not here, so that alone makes nothing less severe.
         if (ref.fromCommand) s.missingEnvFile = ref.value;

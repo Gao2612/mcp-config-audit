@@ -108,6 +108,20 @@ test("compose: a credential that a server takes from .env is in that .env", () =
   for (const value of ["", "your-token-here", "${GH_TOKEN}", "<token>"]) assert.deepEqual(found({ "compose.yml": compose(uses[0]), ".env": `GH=${value}\n` }), [], value);
 });
 
+test("an env file that a server is started with is not left out in silence when it is too large", () => {
+  const big = `${"# filler\n".repeat(300_000)}A=1\n`;
+  const unread = (files: Record<string, string | object>) => auditFiles(files).unread.map((u) => [u.file, u.reason]);
+  const said = [[".env", "could not be opened, or is larger than 2 MB"]];
+  assert.deepEqual(unread({ "compose.yml": compose({ env_file: ".env" }), ".env": big }), said);
+  assert.deepEqual(unread({ "compose.yml": compose({ environment: { A: "${A}" } }), ".env": big }), said);
+  assert.deepEqual(unread({ "mcp.json": { mcpServers: { notes: { command: "node", envFile: ".env" } } }, ".env": big }), said);
+  assert.equal(auditFiles({ "compose.yml": compose({ env_file: ".env" }), ".env": big }).summary.score, null);
+  // One that is not here is another matter, and so is one that no MCP server has to do with.
+  assert.deepEqual(unread({ "compose.yml": compose({ env_file: ".env" }) }), []);
+  const ok = { "mcp.json": { mcpServers: { ok: { command: "node" } } } };
+  assert.deepEqual(unread({ ...ok, "web/compose.yml": { services: { web: { image: "nginx:1", env_file: ".env", environment: { A: "${A}" } } } }, "web/.env": big }), []);
+});
+
 test("compose: hostile variables are read in one pass", () => {
   const start = Date.now();
   const big = 1_500_000;
