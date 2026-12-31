@@ -5,6 +5,7 @@ import { readChartArchive } from "./archive.js";
 import { npmCredentials, privateKeys } from "./credentials.js";
 import { CHECKS } from "./checks.js";
 import { readBundle, unpackedFiles } from "./bundle.js";
+import { decode } from "./decode.js";
 import { examples, isGuide } from "./docs.js";
 import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer } from "./extract.js";
@@ -339,7 +340,10 @@ function chartReader(base: string, exclude: string[], budget: { unpacked: number
   return {
     relative: (file) => toRelative(base, file),
     excluded: (file) => excluded(toRelative(base, file), exclude),
-    text: (file) => bytes(file, MAX_BYTES)?.toString("utf8").replace(/^\ufeff/, ""),
+    text: (file) => {
+      const data = bytes(file, MAX_BYTES);
+      return data && decode(data);
+    },
     list: (dir) => {
       const inside = find(dir);
       if (inside) return [...(inside.folders.get(inside.name) ?? [])].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, isFolder]) => ({ name, isDirectory: () => isFolder }));
@@ -537,11 +541,6 @@ function readStart(file: string, bytes: number): string {
   }
 }
 
-function decode(bytes: Buffer): string {
-  if (bytes.length % 2 === 0 && bytes[0] === 0xfe && bytes[1] === 0xff) bytes.swap16();
-  return bytes.toString(bytes[0] === 0xff && bytes[1] === 0xfe ? "utf16le" : "utf8");
-}
-
 function readFile(job: Job, rel: string, on: Reading): ServerDecl[] {
   const { file } = job;
   const name = path.basename(file);
@@ -689,7 +688,7 @@ class EnvIndex {
     let text: string;
     try {
       if (!isFile(file) || fs.statSync(file).size > MAX_BYTES) return undefined;
-      text = fs.readFileSync(file, "utf8");
+      text = decode(fs.readFileSync(file));
     } catch {
       return undefined;
     }
@@ -909,7 +908,7 @@ class ProjectIndex {
         const f = path.join(dir, name);
         const st = fs.lstatSync(f);
         if (!st.isFile() || st.size > MAX_PEEK_BYTES) return undefined;
-        const text = fs.readFileSync(f, "utf8");
+        const text = decode(fs.readFileSync(f));
         return st.size <= MAX_BYTES ? text : squeeze(name, text, MAX_BYTES);
       } catch {
         return undefined;

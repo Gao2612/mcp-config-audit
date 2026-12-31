@@ -253,6 +253,8 @@ test("padding hides no kind of configuration", () => {
     ["tools.json", JSON.stringify({ tools: [{ ...tool, description: "x ".repeat(1.1 * MB) }] })]
   ];
   for (const [name, text] of inside) assert.deepEqual(auditFiles({ ...ok, [name]: text }).unread.map((u) => u.file), [name], text.slice(0, 40));
+  const wide = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(goose + fill(" \n"), "utf16le")]);
+  assert.equal(auditFiles({ ...ok, "config.yaml": wide }).unread.length, 1);
   // The project is still an MCP server when its package file is padded.
   assert.equal(auditFiles({ "package.json": JSON.stringify({ dependencies: sdk }) + fill(" "), Dockerfile: 'FROM node:22\nCMD ["node", "a.js"]\n' }).audited.length, 1);
 });
@@ -276,4 +278,28 @@ test("a large file that is not about MCP changes nothing", () => {
     const r = auditFiles({ ...ok, [name]: text });
     assert.deepEqual([r.summary.score, r.unread], [100, []], name);
   }
+});
+
+test("a byte order mark or UTF-16 hides nothing", () => {
+  const server = "apiVersion: v1\nkind: Pod\nmetadata: { name: notes }\nspec: { containers: [{ name: mcp, image: a/notes-mcp:1.0.0, securityContext: { privileged: true } }] }\n";
+  const files: [string, string, Record<string, string>?][] = [
+    ["config.yaml", "extensions:\n  notes:\n    type: stdio\n    cmd: acme-mcp\n    args: ['--host', '0.0.0.0']\n"],
+    ["pod.yaml", server],
+    [".codex/config.toml", 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n'],
+    ["README.md", '```json\n{ "mcpServers": { "s": { "command": "acme-mcp", "args": ["--host", "0.0.0.0"] } } }\n```\n'],
+    ["mcp.json", '{ "mcpServers": { "s": { "command": "acme-mcp", "args": ["--host", "0.0.0.0"] } } }'],
+    [".env", "MCP_AUTH_ENABLED=false\n"],
+    ["chart/values.yaml", "privileged: true\n", { "chart/Chart.yaml": "apiVersion: v2\nname: notes-mcp\nversion: 1.0.0\n", "chart/templates/pod.yaml": server.replace("privileged: true", "privileged: {{ .Values.privileged }}") }],
+    ["package.json", '{ "dependencies": { "@modelcontextprotocol/sdk": "1" } }', { Dockerfile: 'FROM node:22\nCMD ["node", "a.js", "--host", "0.0.0.0"]\n' }]
+  ];
+  for (const [name, text, more] of files) {
+    const seen = (data: string | Buffer): unknown => auditFiles({ ...more, [name]: data }).findings.map((f) => [f.check, f.severity, f.file, f.line, f.column, f.evidence]);
+    const plain = seen(text);
+    assert.notDeepEqual(plain, [], name);
+    const little = Buffer.from(`\ufeff${text}`, "utf16le");
+    assert.deepEqual(seen(`\ufeff${text}`), plain, `${name} UTF-8`);
+    assert.deepEqual(seen(little), plain, `${name} UTF-16`);
+    assert.deepEqual(seen(Buffer.from(little).swap16()), plain, `${name} UTF-16, the other way round`);
+  }
+  for (const odd of [Buffer.from([0xff, 0xfe]), Buffer.from([0xfe, 0xff, 0x7b]), Buffer.from([0xef, 0xbb, 0xbf]), Buffer.alloc(0)]) assert.equal(auditFiles({ "notes.yaml": odd, "data.json": odd }).unread.length, 0);
 });

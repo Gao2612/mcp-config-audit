@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { isCredentialFile, isKeyFile } from "./credentials.js";
+import { decode } from "./decode.js";
 import { isEnvFile } from "./env.js";
 
 const MAX_ENTRY = 2 * 1024 * 1024;
@@ -57,7 +58,7 @@ export function readBundle(zip: Buffer): Bundle {
       if (entry.twice) throw new Error("the archive holds it twice");
       const data = unpack(zip, entry, Math.min(MAX_ENTRY, left));
       left -= data.length;
-      out.push({ name, text: data.toString("utf8") });
+      out.push({ name, text: decode(data) });
     } catch (e) {
       const tooLarge = (e as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE";
       // What it took to find out counts as well.
@@ -67,7 +68,7 @@ export function readBundle(zip: Buffer): Bundle {
       out.push({ name, problem: e instanceof Error ? e.message : String(e) });
     }
   }
-  return { manifest: unpack(zip, manifest, MAX_ENTRY).toString("utf8"), envFiles, credentialFiles };
+  return { manifest: decode(unpack(zip, manifest, MAX_ENTRY)), envFiles, credentialFiles };
 }
 
 /** Files and folders of an unpacked bundle that are looked at. */
@@ -104,7 +105,7 @@ export function unpackedFiles(dir: string, done: Set<string>, leftOut: (file: st
         if (size > MAX_ENTRY && isKeyFile(e.name)) continue;
         if (size > MAX_ENTRY) throw new Error(`larger than ${MAX_ENTRY / 1024 / 1024} MB`);
         left -= size;
-        out.push({ name, text: fs.readFileSync(path.join(dir, name), "utf8") });
+        out.push({ name, text: decode(fs.readFileSync(path.join(dir, name))) });
       } catch (error) {
         out.push({ name, problem: error instanceof Error ? (error as NodeJS.ErrnoException).code ?? error.message : String(error) });
       }
