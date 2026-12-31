@@ -28,13 +28,15 @@ class Unreadable extends Error {}
 export class Interpolation {
   /** Names by the path of the value they are used in. */
   readonly used = new Map<string, Set<string>>();
-  /** The same for every name that the .env knows, also where its value is not filled in. */
-  readonly asked = new Map<string, Set<string>>();
+  /**
+   * The names that are written in a value and that the .env knows, also where nothing is filled in.
+   * What the .env itself fills those in from is in `leads`, once for each name: a few lines can lead to thousands.
+   */
+  readonly asked = new Map<string, string[]>();
+  readonly leads = new Map<string, string[]>();
   private asking = new Set<string>();
   private added = 0;
   private readonly known = new Map<string, string | undefined>();
-  /** What the value of a name is itself filled in from. */
-  private readonly through = new Map<string, Set<string>>();
   constructor(private readonly env: Lookup) {}
 
   tree(node: TNode): TNode {
@@ -65,7 +67,11 @@ export class Interpolation {
   private ask<T>(path: string, read: () => T): T {
     this.asking = new Set();
     const out = read();
-    if (this.asking.size > 0) this.asked.set(path, this.asking);
+    if (this.asking.size === 0) return out;
+    // A key that is written twice, or another document of the file, has the same path.
+    const same = this.asked.get(path);
+    if (same) for (const n of this.asking) same.push(n);
+    else this.asked.set(path, [...this.asking]);
     return out;
   }
 
@@ -73,7 +79,6 @@ export class Interpolation {
   private value(name: string, depth = 0): string | undefined {
     if (this.known.has(name)) {
       if (this.known.get(name) !== undefined) this.asking.add(name);
-      for (const n of this.through.get(name) ?? []) this.asking.add(n);
       return this.known.get(name);
     }
     let raw = this.env(name);
@@ -84,8 +89,7 @@ export class Interpolation {
       const before = this.asking;
       this.asking = new Set();
       raw = this.text(raw, new Set(), depth + 1);
-      this.through.set(name, this.asking);
-      for (const n of this.asking) before.add(n);
+      if (this.asking.size > 0) this.leads.set(name, [...this.asking]);
       this.asking = before;
     }
     this.known.set(name, raw);

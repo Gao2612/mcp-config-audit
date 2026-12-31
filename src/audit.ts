@@ -12,6 +12,7 @@ import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDock
 import { extractKubernetes, isTemplate, KUBE_HINT, type KubeObject, kubeObjects, largeManifest } from "./kubernetes.js";
 import { chartObjects, chartOf, outerCharts, type Reader } from "./helm.js";
 import { Interpolation } from "./interpolate.js";
+import { exposure } from "./facts.js";
 import { evaluate } from "./rules.js";
 import { squeeze } from "./squeeze.js";
 import { shellServers } from "./shell.js";
@@ -89,6 +90,7 @@ export function audit(options: AuditOptions): AuditResult {
   };
   const manifests = new Manifests();
   const filled: Filled = new Map();
+  const sources: Sources = new Map();
   const charts = new Set(files.filter((file) => path.basename(file) === "Chart.yaml").map((file) => path.dirname(file)));
   const settings = new EnvIndex(base, options.exclude ?? []);
   const take = (file: string, read: (rel: string) => ServerDecl[]): void => {
@@ -100,6 +102,8 @@ export function audit(options: AuditOptions): AuditResult {
         expandNested(s);
         settings.fill(s, file);
       }
+      sources.get(rel)?.(found);
+      sources.delete(rel);
       append(hits, collect(found, filled));
     } catch (e) {
       // One file made to break the audit must not hide what is in the others.
@@ -113,7 +117,7 @@ export function audit(options: AuditOptions): AuditResult {
       audited.push({ file, kinds: [...new Set(here.map((s) => s.kind))], servers: [...new Set(here.map((s) => s.name))] });
     }
   };
-  const on: Reading = { single, projects, unread, refer, manifests, charts, settings, filled };
+  const on: Reading = { single, projects, unread, refer, manifests, charts, settings, filled, sources };
   for (const job of queue) take(job.file, (rel) => readFile({ ...job, project: started.get(job.file) }, rel, on));
   // A bundle can lie in another one.
   const looked = new Set<string>();
@@ -269,6 +273,8 @@ interface Job {
 }
 /** Variables that were filled in, by file and by the path of the value. */
 type Filled = Map<string, Map<string, Set<string>>>;
+/** Adds what the servers of a Compose file are filled in from, once all else is known about them. */
+type Sources = Map<string, (servers: ServerDecl[]) => void>;
 /** Kubernetes objects by folder, and the files there that were too large to be read. */
 class Manifests extends Map<string, { objects: KubeObject[]; large: string[] }> {
   at(dir: string): { objects: KubeObject[]; large: string[] } {
@@ -546,6 +552,7 @@ interface Reading {
   charts: Set<string>;
   settings: EnvIndex;
   filled: Filled;
+  sources: Sources;
 }
 
 function readStart(file: string, bytes: number): string {
@@ -600,10 +607,10 @@ function matters(job: Job, rel: string, size: number, on: Reading): boolean {
   const small = size > MAX_PEEK_BYTES ? undefined : squeeze(name, peek, MAX_BYTES);
   if (small === undefined) return /\.ya?ml$/i.test(name) ? isLargeGoose(peek) : /\.jsonc?$|\.json5$/i.test(name) && isLargeToolsList(peek);
   // What it would add to is thrown away.
-  return readText(job, rel, small, { ...on, unread: [], refer: () => undefined, manifests: new Manifests(), settings: on.settings.fresh(), filled: new Map() }).length > 0;
+  return readText(job, rel, small, { ...on, unread: [], refer: () => undefined, manifests: new Manifests(), settings: on.settings.fresh(), filled: new Map(), sources: new Map() }).length > 0;
 }
 
-function readText(job: Job, rel: string, text: string, { single, projects, unread, refer, manifests, charts, settings, filled }: Reading): ServerDecl[] {
+function readText(job: Job, rel: string, text: string, { single, projects, unread, refer, manifests, charts, settings, filled, sources }: Reading): ServerDecl[] {
   const { file } = job;
   const name = path.basename(file);
   if (/\.mdx?$/i.test(name)) return readGuide(text, rel, projects.isMcp(path.dirname(file)));
@@ -619,7 +626,6 @@ function readText(job: Job, rel: string, text: string, { single, projects, unrea
   }
   if (/\.ya?ml$/i.test(name) || job.compose) {
     const compose = job.compose || isComposeFile(name);
-    let source: ((s: ServerDecl) => void) | undefined;
     // A template is no YAML until it is filled in, and a chart's templates are read together with its values.
     let kube = !compose && !chartOf(file, charts) && KUBE_HINT.test(text) && /^apiVersion:/m.test(text);
     const template = kube && isTemplate(text);
@@ -632,10 +638,10 @@ function readText(job: Job, rel: string, text: string, { single, projects, unrea
         const from = known(name);
         return from && (from.setting.value ?? "");
       });
-      source = (s) => {
-        settings.need(folders);
-        fromProject(s, fill.asked, known);
-      };
+      sources.set(rel, (servers) => {
+        if (servers.length > 0) settings.need(folders);
+        fromProject(servers, rel, fill, known, settings.told);
+      });
       parsed.roots = parsed.roots.map((r) => fill.tree(r));
       if (fill.used.size > 0) filled.set(rel, fill.used);
     }
@@ -649,7 +655,6 @@ function readText(job: Job, rel: string, text: string, { single, projects, unrea
       if (!compose && !(single && props(r).some((p) => p.key === "services"))) return extractServers(parsed.doc, r, name);
       const inProject = single || projects.isMcp(path.dirname(file));
       const servers = extractCompose(parsed.doc, r, inProject, job.service === undefined ? undefined : new Set([job.service]));
-      if (source) servers.forEach(source);
       for (const ref of composeRefs(r, servers)) refer(file, ref, servers.length > 0 || inProject || /mcp/i.test(text));
       return [...servers, ...(job.compose ? [] : extractServers(parsed.doc, r, name))];
     });
@@ -702,19 +707,41 @@ function readEnvFile(file: string, rel: string, inMcpProject: boolean, env: EnvI
   return [s];
 }
 
-/** A key that a Compose file takes from the .env beside it is in that .env. */
-function fromProject(s: ServerDecl, asked: ReadonlyMap<string, Set<string>>, known: Project): void {
+/**
+ * A key that a Compose file takes from the .env beside it is in that .env. Each variable is followed once
+ * for all servers of a file, and once more for the first one that others can reach, where a guessable one is worse.
+ */
+function fromProject(servers: ServerDecl[], rel: string, { asked, leads }: Interpolation, known: Project, told: Told): void {
   if (asked.size === 0) return;
-  const names = new Set([...s.settings, ...s.launch, ...s.args, ...s.aside.flatMap((a) => a.settings)].flatMap((x) => [...(asked.get(x.loc.path) ?? [])]));
-  const byFile = new Map<Setting[], Setting[]>();
-  for (const name of names) {
-    const from = known(name);
-    const same = from && byFile.get(from.beside);
-    if (same) same.push(from.setting);
-    else if (from) byFile.set(from.beside, [from.setting]);
+  const seen = { open: new Set<string>(), closed: new Set<string>() };
+  for (const s of servers) {
+    const reach = exposure(s).scope === "any" ? "open" : "closed";
+    const next: string[] = [];
+    const follow = (names: string[] = []): void => {
+      for (const n of names) {
+        if (seen[reach].has(n)) continue;
+        seen[reach].add(n);
+        next.push(n);
+      }
+    };
+    const written = [...s.settings, ...s.launch, ...s.args, ...s.aside.flatMap((a) => a.settings)].filter((x) => x.loc.file === rel);
+    for (const at of new Set(written.map((x) => x.loc.path))) follow(asked.get(at));
+    const byFile = new Map<Setting[], Setting[]>();
+    for (let name = next.pop(); name !== undefined; name = next.pop()) {
+      follow(leads.get(name));
+      const from = known(name);
+      if (!from || told[reach].has(from.setting)) continue;
+      told[reach].add(from.setting);
+      const same = byFile.get(from.beside);
+      if (same) same.push(from.setting);
+      else byFile.set(from.beside, [from.setting]);
+    }
+    for (const [beside, settings] of byFile) setAside(s, "env-file", settings, beside, undefined, true);
   }
-  for (const [beside, settings] of byFile) setAside(s, "env-file", settings, beside, undefined, true);
 }
+
+/** Variables that were looked at already, for a server that others can reach and for one that they cannot. */
+type Told = Record<"open" | "closed", Set<Setting>>;
 
 /** A variable of a Compose project, and the file it is in. */
 type Project = (name: string) => { setting: Setting; beside: Setting[] } | undefined;
@@ -724,6 +751,7 @@ class EnvIndex {
   readonly used = new Set<string>();
   /** Here, and named by a server, but not to be read. */
   readonly missed = new Set<string>();
+  readonly told: Told = { open: new Set(), closed: new Set() };
   private readonly known = new Map<string, ReturnType<typeof readEnv> | undefined>();
   private readonly git = new Map<string, Buffer | undefined>();
   private readonly named = new Map<string, Map<string, Setting>>();
