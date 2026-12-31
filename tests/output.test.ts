@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { formatJson, formatSarif, formatText } from "../src/report.js";
+import { VERSION } from "../src/version.js";
 import { auditFiles, mcp, project } from "./helpers.js";
 
 const cli = path.resolve("dist-test/src/cli.js");
@@ -81,4 +82,10 @@ test("the action passes inputs through without the shell reading them", { skip: 
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(fs.readFileSync(out, "utf8")).summary.files, 1);
   assert.ok(!fs.existsSync(path.join(dir, "pwned")));
+});
+
+test("the version is the same everywhere", () => {
+  const read = (name: string): { version: string; packages?: Record<string, { version: string }> } => JSON.parse(fs.readFileSync(name, "utf8")) as never;
+  const lock = read("package-lock.json");
+  assert.deepEqual([read("package.json").version, lock.version, lock.packages?.[""].version], [VERSION, VERSION, VERSION]);
 });
