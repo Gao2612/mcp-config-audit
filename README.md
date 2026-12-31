@@ -81,7 +81,7 @@ The score starts at 100. A critical finding takes 45 off, a high one 20, a mediu
 
 In an install guide, most findings count as medium at most, because an example shows one way to do it. A repeated example counts once, an open port counts once per guide folder, an open port with a token is a hint, and an example that the text warns against is a hint.
 
-There is no score when no MCP configuration was found, when only examples in guides or env files were found, or when a configuration file could not be read in full: broken, larger than 2 MB, or a link that leaves the folder. A Kubernetes manifest that is too large counts when a server is in it, or when a server is beside it and the file holds services, routes or cluster roles. `--fail-on` fails in all of these cases, so an empty scan never passes for a clean one.
+There is no score when no MCP configuration was found, when only examples in guides or env files were found, or when a configuration file could not be read in full: broken, larger than 2 MB, or a link that leaves the folder. A file that is too large counts when there is an MCP configuration in it. Blank space, comments and long strings around it are looked past. A Kubernetes manifest counts when a server is in it, or when a server is beside it and the file holds services, routes or cluster roles. `--fail-on` fails in all of these cases, so an empty scan never passes for a clean one.
 
 ## Self-test
 
