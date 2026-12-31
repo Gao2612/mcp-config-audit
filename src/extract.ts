@@ -134,6 +134,9 @@ function fromClientConfig(doc: TextDoc, root: TNode, base: string): ServerDecl[]
     seen.add(holder);
     for (const e of servers) out.push(fromEntry(doc, e.name, locAt(doc, e.at, e.node.path), e.node));
   };
+  // Where a web API is served from is written down in the same place.
+  const isApi = !/mcp/.test(base) && str(get(root, "openapi", "swagger")) !== undefined;
+  const isAddress = (node: TNode): boolean => props(node).every((p) => /^(?:url|description|variables|name|x-.*)$/.test(p.key));
   const walk = (node: TNode, depth: number): void => {
     for (const p of props(node)) {
       if (SERVER_MAP_KEYS.has(p.key)) take(p.value, false);
@@ -142,7 +145,7 @@ function fromClientConfig(doc: TextDoc, root: TNode, base: string): ServerDecl[]
         if (servers) take(servers, false);
         // opencode: { "mcp": { "name": { "type": "local", "command": [...] } } }
         else take(p.value, true);
-      } else if (p.key === "servers" && depth === 0) take(p.value, true);
+      } else if (p.key === "servers" && depth === 0 && !(isApi && items(p.value).every(isAddress))) take(p.value, true);
       if (depth < 4) walk(p.value, depth + 1);
     }
     if (depth < 3) for (const child of items(node)) walk(child, depth + 1);
