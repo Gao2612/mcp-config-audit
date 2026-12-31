@@ -259,3 +259,21 @@ test("a switch for skipping certificate checks is only reported when it is on", 
     assert.deepEqual(read(name, "true"), [], name);
   }
 });
+
+test("the newer token formats are found and masked, and placeholders for them are fine", () => {
+  // Put together here, so that no scanner takes them for real ones.
+  const hex = "9f3c7a2e8b4d601f9a2c4e6b8d0f1a3c5e7b9d2f4a6c8e0b2d4f6a8c1e3a5b7d";
+  const mixed = "Qp8Wz4Lm2Vx9Kr5Tn7Hj3Yb6Dc0Nf4Mg8Rs2Pq9Xt";
+  const tokens: [string, string][] = [["REPLICATE_API_TOKEN", `r8${"_"}${mixed.slice(0, 37)}`], ["LINEAR_API_KEY", `lin_api${"_"}${mixed.slice(0, 40)}`], ["SUPABASE_ACCESS_TOKEN", `sbp${"_"}${hex.slice(0, 40)}`], ["DIGITALOCEAN_ACCESS_TOKEN", `dop_v1${"_"}${hex}`]];
+  for (const [name, token] of tokens) {
+    for (const server of [{ command: "acme-mcp", env: { [name]: token } }, { command: "acme-mcp", args: ["--note", token] }, { url: "https://mcp.example.com/mcp", headers: { "X-Note": `Bearer ${token}` } }]) {
+      const r = auditFiles(mcp(server));
+      assert.deepEqual(r.findings.filter((f) => f.check.startsWith("secret-")).map((f) => f.severity), ["high"], `${name} ${JSON.stringify(Object.keys(server))}`);
+      assert.ok(!JSON.stringify(r).includes(token.slice(-20)), name);
+    }
+    const prefix = token.slice(0, token.lastIndexOf("_") + 1);
+    for (const value of [`\${${name}}`, `${prefix}${"x".repeat(40)}`, `${prefix}your-token-here`, prefix, `${prefix}1234567890123456789012345678901234567890`]) assert.deepEqual(checks(auditFiles(mcp({ command: "acme-mcp", env: { [name]: value } }))).filter((c) => c.startsWith("secret-")), [], `${name}=${value}`);
+  }
+  // A commit, a file name and a package that only look alike.
+  for (const args of [["--commit", hex.slice(0, 40)], ["libsbp_notes"], ["--model", "r8_small"], ["lin_api_client"]]) assert.deepEqual(checks(auditFiles(mcp({ command: "acme-mcp", args }))), [], args.join(" "));
+});
