@@ -290,6 +290,16 @@ test("a large file that is not about MCP changes nothing", () => {
   }
 });
 
+test("millions of spaces in one line are padding like any other", () => {
+  const line = `${" ".repeat(12 * MB)}x`;
+  const goose = "extensions:\n  notes:\n    type: stdio\n    cmd: npx\n    args: [notes-mcp@1.0.0]\n";
+  const reasons = (name: string, text: string): string[] => auditFiles({ [name]: text }).unread.map((u) => u.reason);
+  for (const name of ["a.yaml", "a.toml", "README.md", "Dockerfile", "a.json"]) assert.deepEqual(reasons(name, line), [], name);
+  assert.deepEqual(reasons("config.yaml", `${goose}# ${line}\n`), ["larger than 2 MB"]);
+  assert.deepEqual(reasons("config.yaml", `note: ${line}\n${goose}`), ["larger than 2 MB"]);
+  assert.deepEqual(reasons("config.yaml", `note: a\u00a0${"\u00a0".repeat(12 * MB)}x\n${goose}`), ["larger than 2 MB"]);
+});
+
 test("a byte order mark or UTF-16 hides nothing", () => {
   const server = "apiVersion: v1\nkind: Pod\nmetadata: { name: notes }\nspec: { containers: [{ name: mcp, image: a/notes-mcp:1.0.0, securityContext: { privileged: true } }] }\n";
   const files: [string, string, Record<string, string>?][] = [

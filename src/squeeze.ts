@@ -17,7 +17,7 @@ export function squeeze(name: string, text: string, most: number): string | unde
     const end = newline < 0 ? text.length : newline;
     let line = end - at > MAX_LINE ? shorten(text.slice(at, end)) : text.slice(at, end).trimEnd();
     at = end + 1;
-    if (line === "" || (comments && /^\s*#/.test(line))) continue;
+    if (line === "" || (comments && line.trimStart().startsWith("#"))) continue;
     // The same line again adds nothing to what the file is about.
     if (line === last) continue;
     last = line;
@@ -28,9 +28,26 @@ export function squeeze(name: string, text: string, most: number): string | unde
   return out.join("\n");
 }
 
-/** A line that is long because of the space in it. */
+/** A line that is long because of the space in it. A pattern would run out of stack on millions of spaces in a row. */
 function shorten(line: string): string {
-  return line.trimEnd().replace(/(?<![ \t])[ \t]{64,}/g, " ");
+  const out: string[] = [];
+  let from = 0;
+  const end = line.trimEnd().length;
+  for (let at = 0; at < end; at++) {
+    if (!isBlank(line, at)) continue;
+    const start = at;
+    while (at + 1 < end && isBlank(line, at + 1)) at++;
+    if (at - start < 63) continue;
+    out.push(line.slice(from, start), " ");
+    from = at + 1;
+  }
+  out.push(line.slice(from, end));
+  return out.join("");
+}
+
+function isBlank(text: string, at: number): boolean {
+  const c = text.charCodeAt(at);
+  return c === 32 || c === 9;
 }
 
 function squeezeJson(text: string, most: number): string | undefined {

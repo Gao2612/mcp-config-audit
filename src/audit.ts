@@ -546,14 +546,20 @@ function readFile(job: Job, rel: string, on: Reading): ServerDecl[] {
   const name = path.basename(file);
   if (/\.(?:mcpb|dxt)$/i.test(name)) return readPacked(file, rel, on.settings, on.unread);
   let text: string;
+  let size = 0;
   try {
-    const { size } = fs.statSync(file);
+    ({ size } = fs.statSync(file));
     if (size > MAX_BYTES) {
       if (matters(job, rel, size, on)) on.unread.push({ file: rel, reason: TOO_LARGE });
       return [];
     }
     text = decode(fs.readFileSync(file));
   } catch (e) {
+    // It was opened, and what is in it could not be told.
+    if (size > MAX_BYTES && (e as NodeJS.ErrnoException).code === undefined) {
+      on.unread.push({ file: rel, reason: TOO_LARGE });
+      return [];
+    }
     on.unread.push({ file: rel, reason: `could not be opened: ${(e as NodeJS.ErrnoException).code ?? "error"}` });
     return [];
   }
