@@ -28,6 +28,13 @@ class Unreadable extends Error {}
 export class Interpolation {
   /** Names by the path of the value they are used in. */
   readonly used = new Map<string, Set<string>>();
+  /**
+   * The names that are written in a value and that the .env knows, also where nothing is filled in.
+   * What the .env itself fills those in from is in `leads`, once for each name: a few lines can lead to thousands.
+   */
+  readonly asked = new Map<string, string[]>();
+  readonly leads = new Map<string, string[]>();
+  private asking = new Set<string>();
   private added = 0;
   private readonly known = new Map<string, string | undefined>();
   constructor(private readonly env: Lookup) {}
@@ -44,27 +51,46 @@ export class Interpolation {
     }
     if (typeof node.value !== "string" || !node.value.includes("$")) return node;
     const names = new Set<string>();
-    const text = this.text(node.value, names);
+    const text = this.ask(node.path, () => this.text(node.value as string, names));
     if (names.size === 0) return node;
     this.used.set(node.path, names);
     return { ...node, value: text === "true" ? true : text === "false" ? false : text };
   }
 
   private passed(node: TNode & { kind: "scalar" }, name: string, before: string): TNode {
-    const raw = this.value(name);
+    const raw = this.ask(node.path, () => this.value(name));
     if (raw === undefined) return node;
     this.used.set(node.path, new Set([name]));
     return { ...node, value: before + (raw === "" || isOpen(name, raw) ? raw : `\${${name}}`) };
   }
 
+  private ask<T>(path: string, read: () => T): T {
+    this.asking = new Set();
+    const out = read();
+    if (this.asking.size === 0) return out;
+    // A key that is written twice, or another document of the file, has the same path.
+    const same = this.asked.get(path);
+    if (same) for (const n of this.asking) same.push(n);
+    else this.asked.set(path, [...this.asking]);
+    return out;
+  }
+
   /** What the .env says, with the variables in it filled in. */
   private value(name: string, depth = 0): string | undefined {
-    if (this.known.has(name)) return this.known.get(name);
+    if (this.known.has(name)) {
+      if (this.known.get(name) !== undefined) this.asking.add(name);
+      return this.known.get(name);
+    }
     let raw = this.env(name);
+    if (raw !== undefined) this.asking.add(name);
     if (raw?.includes("$") && depth < MAX_DEPTH && raw.length <= MAX_VALUE) {
       // One that leads back to itself stays as it is.
       this.known.set(name, raw);
+      const before = this.asking;
+      this.asking = new Set();
       raw = this.text(raw, new Set(), depth + 1);
+      if (this.asking.size > 0) this.leads.set(name, [...this.asking]);
+      this.asking = before;
     }
     this.known.set(name, raw);
     return raw;

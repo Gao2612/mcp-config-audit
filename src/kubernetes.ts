@@ -1,6 +1,6 @@
 import { append } from "./append.js";
-import { applyCommand, INFRASTRUCTURE, MCP_VARIABLE, newServer } from "./extract.js";
-import { makeSetting } from "./settings.js";
+import { applyCommand, INFRASTRUCTURE, MCP_VARIABLE, newServer, setAside } from "./extract.js";
+import { makeSetting, replaced } from "./settings.js";
 import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, parseYaml } from "./tree.js";
 import type { Arg, Loc, Mount, Publish, ServerDecl, Setting } from "./types.js";
 
@@ -197,11 +197,17 @@ function hostFolders(doc: TextDoc, spec: TNode, container: TNode): Mount[] {
 
 function readEnvironment(s: ServerDecl, owner: Named, container: TNode, world: World): void {
   const found = new Map<string, Setting>();
+  const all: Setting[] = [];
+  const put = (name: string, x: Setting): void => {
+    found.set(name, x);
+    all.push(x);
+  };
   for (const from of items(get(container, "envFrom"))) {
     const prefix = str(get(from, "prefix")) ?? "";
     const ref = get(from, "configMapRef") ?? get(from, "secretRef");
     const data = world.all(owner, get(from, "configMapRef") ? "ConfigMap" : "Secret", str(get(ref, "name")) ?? "");
-    if (data) for (const x of data.values()) found.set(prefix + x.name, prefix ? makeSetting(prefix + x.name, x.value, "env", x.loc) : x);
+    if (data) append(all, world.hidden(owner, get(from, "configMapRef") ? "ConfigMap" : "Secret", str(get(ref, "name")) ?? ""));
+    if (data) for (const x of data.values()) put(prefix + x.name, prefix ? makeSetting(prefix + x.name, x.value, "env", x.loc) : x);
     if (!data || world.isPartial(owner, get(from, "configMapRef") ? "ConfigMap" : "Secret", str(get(ref, "name")) ?? "")) s.unseenSettings = get(from, "configMapRef") ? "a ConfigMap" : "a Secret";
   }
   for (const e of items(get(container, "env"))) {
@@ -211,12 +217,13 @@ function readEnvironment(s: ServerDecl, owner: Named, container: TNode, world: W
     const from = get(e, "valueFrom");
     const ref = get(from, "configMapKeyRef") ?? get(from, "secretKeyRef");
     const known = ref ? world.data(owner, get(from, "configMapKeyRef") ? "ConfigMap" : "Secret", str(get(ref, "name")) ?? "")?.get(str(get(ref, "key")) ?? "") : undefined;
-    if (known) found.set(name, makeSetting(name, known.value, "env", known.loc));
+    if (known) put(name, makeSetting(name, known.value, "env", known.loc));
     // It is set, to something that is kept elsewhere.
-    else if (from) found.set(name, makeSetting(name, `\${${name}}`, "env", loc));
-    else found.set(name, makeSetting(name, str(get(e, "value")) ?? "", "env", locOf(owner.doc, get(e, "value") ?? e)));
+    else if (from) put(name, makeSetting(name, `\${${name}}`, "env", loc));
+    else put(name, makeSetting(name, str(get(e, "value")) ?? "", "env", locOf(owner.doc, get(e, "value") ?? e)));
   }
   append(s.settings, [...found.values()]);
+  setAside(s, "kubernetes", replaced(all, found), all);
 }
 
 const SIGN_IN_NOTE = /(?:^|[./-])(?:auth-url|auth-signin|auth-type|auth-tls-secret|auth-secret|authenticate|oauth2?|oidc|iap|auth-idp-cognito|auth-idp-oidc)(?:$|[./-])/i;
@@ -240,6 +247,7 @@ class World {
   private readonly forAll: Holder[] = [];
   private readonly forNamespace = new Map<string, Holder[]>();
   private readonly read = new Map<Named, Map<string, Setting>>();
+  private readonly over = new Map<Named, Setting[]>();
 
   constructor(all: Named[]) {
     for (const o of all) {
@@ -277,8 +285,14 @@ class World {
   /** Everything in a config map or secret, unless there is too much of it. */
   all(owner: Named, kind: "ConfigMap" | "Secret", name: string): Map<string, Setting> | undefined {
     const data = this.data(owner, kind, name);
-    this.filled += data?.size ?? 0;
+    this.filled += (data?.size ?? 0) + this.hidden(owner, kind, name).length;
     return this.filled > MAX_FILLED ? undefined : data;
+  }
+
+  /** What `stringData` or a second line of the same name takes the place of. */
+  hidden(owner: Named, kind: "ConfigMap" | "Secret", name: string): Setting[] {
+    const o = this.find(kind, owner.namespace, name);
+    return (o && this.over.get(o)) ?? [];
   }
 
   /** A template left something out of it that is not known here. */
@@ -292,12 +306,14 @@ class World {
     if (!o) return undefined;
     let known = this.read.get(o);
     if (!known) {
-      known = new Map();
+      const all: Setting[] = [];
       for (const p of props(get(o.node, "data"))) {
         const value = str(p.value) ?? "";
-        known.set(p.key, makeSetting(p.key, kind === "Secret" ? decode(p.key, value) : value, "env", locAt(o.doc, p.offset, p.value.path)));
+        all.push(makeSetting(p.key, kind === "Secret" ? decode(p.key, value) : value, "env", locAt(o.doc, p.offset, p.value.path)));
       }
-      for (const p of props(get(o.node, "stringData"))) known.set(p.key, makeSetting(p.key, str(p.value), "env", locAt(o.doc, p.offset, p.value.path)));
+      for (const p of props(get(o.node, "stringData"))) all.push(makeSetting(p.key, str(p.value), "env", locAt(o.doc, p.offset, p.value.path)));
+      known = new Map(all.map((x) => [x.name, x]));
+      this.over.set(o, replaced(all, known));
       this.read.set(o, known);
     }
     return known;

@@ -138,3 +138,57 @@ test("env files: thousands of passwords and connection strings are read in bound
   // The same password again inside a connection string is one thing to fix.
   assert.equal(r.findings.length, 20_001);
 });
+
+const OTHER = `sk-proj-${"Zq8Lm2Xv7Rt4Nw9Kb3Yc".repeat(2)}T3BlbkFJ`;
+const secrets = (files: Record<string, string | object>) => auditFiles(files).findings.filter((f) => f.check.startsWith("secret-")).map((f) => `${f.check}:${f.severity} ${f.file}:${f.line}`);
+
+test("a credential that another setting takes the place of is still in the file", () => {
+  const found = ["secret-literal:high .env:2"];
+  const file = `LOG_LEVEL=info\nGITHUB_TOKEN=${KEY}\n`;
+  const service = (value: string) => compose(`    env_file: .env\n    environment:\n      GITHUB_TOKEN: ${value}\n`);
+  for (const value of ["\"\"", "${GH}", "unused", "~"]) assert.deepEqual(secrets({ ...service(value), ".env": file }), found, value);
+  const client = (more: object) => ({ "mcp.json": { mcpServers: { notes: { command: "node", env: { GITHUB_TOKEN: "${input:token}" }, ...more } } }, ".env": file });
+  assert.deepEqual(secrets(client({ envFile: ".env" })), found);
+  assert.deepEqual(secrets(client({ args: ["--env-file=.env", "server.js"] })), found);
+  // By a later file, and by a later line, which may hold another one.
+  const both = compose("    env_file: [.env, b.env]\n");
+  assert.deepEqual(secrets({ ...both, ".env": file, "b.env": "GITHUB_TOKEN=\n" }), found);
+  assert.deepEqual(secrets({ ...compose("    env_file: .env\n"), ".env": `${file}GITHUB_TOKEN=\n` }), found);
+  assert.deepEqual(secrets({ ...SDK, ".env": `${file}GITHUB_TOKEN=\n` }), found);
+  assert.deepEqual(secrets({ ...SDK, ".env": `${file}GITHUB_TOKEN=${OTHER}\n` }), [...found, "secret-literal:high .env:3"]);
+  // One file is one place, however many servers are started with it, and the value is never shown.
+  const two = auditFiles({ "compose.yml": `services:\n  a-mcp:\n    image: a/mcp\n    env_file: .env\n  b-mcp:\n    image: b/mcp\n    env_file: .env\n    environment: [GITHUB_TOKEN=]\n`, ".env": file });
+  assert.equal(two.findings.filter((f) => f.check === "secret-literal").length, 1);
+  assert.ok(!JSON.stringify(two).includes(KEY.slice(0, 10)));
+});
+
+test("what another setting takes the place of counts for nothing but the credential", () => {
+  const at = (file: string, set: string, files: Record<string, string> = {}, name = ".env") => checks(auditFiles({ ...compose(`    env_file: ${name}\n    environment: [${set}]\n`), [name]: file, ...files }));
+  const service = '"GITHUB_TOKEN=${GH}", AUTH_ENABLED=true, "DB_PASSWORD=${DB}", NODE_TLS_REJECT_UNAUTHORIZED=1';
+  const without = at("A=1\n", service);
+  assert.deepEqual(without, ["publish-all:medium"]);
+  // Placeholders, defaults that are not in use, switches, and the same value again.
+  for (const line of ["GITHUB_TOKEN=your-token-here", "GITHUB_TOKEN=${GH}", "GITHUB_TOKEN=", "DB_PASSWORD=changeme", "AUTH_ENABLED=false", "NODE_TLS_REJECT_UNAUTHORIZED=0"]) {
+    assert.deepEqual(at(`${line}\n`, service), without, line);
+  }
+  assert.deepEqual(secrets({ ...SDK, ".env": `GITHUB_TOKEN=${KEY}\nGITHUB_TOKEN=${KEY}\n` }), ["secret-literal:high .env:2"]);
+  // A file to copy keeps its own rules.
+  assert.deepEqual(at("DATABASE_URL=postgres://notes:notesapp@127.0.0.1:5432/notes\n", "DATABASE_URL=x", {}, ".env.example"), at("A=1\n", "DATABASE_URL=x", {}, ".env.example"));
+  // It belongs in a file that Git leaves out.
+  assert.deepEqual(at(`GITHUB_TOKEN=${KEY}\n`, service), ["publish-all:medium", "secret-literal:high"]);
+  const git = { ".git/HEAD": "ref: refs/heads/main\n", ".gitignore": ".env\n" };
+  assert.deepEqual(at(`GITHUB_TOKEN=${KEY}\n`, service, git), without);
+  // The token in use is still the one that the service sets.
+  assert.ok(at("MCP_AUTH_TOKEN=q7Zt2LmX9vKc4RbN8sWdP3\n", "MCP_AUTH_TOKEN=").includes("no-auth-exposed:high"));
+});
+
+test("a credential in the same file that a later one takes the place of", () => {
+  const yaml = (text: string) => secrets({ "compose.yml": text });
+  const image = "services:\n  notes-mcp:\n    image: acme/notes-mcp\n";
+  assert.deepEqual(yaml(`x-env: &env\n  GITHUB_TOKEN: ${KEY}\n${image}    environment:\n      <<: *env\n      GITHUB_TOKEN: x\n`), ["secret-literal:high compose.yml:2"]);
+  assert.deepEqual(yaml(`x-base: &base\n  environment:\n    GITHUB_TOKEN: ${KEY}\n${image}    <<: *base\n    environment:\n      A: x\n`), ["secret-literal:high compose.yml:3"]);
+  assert.deepEqual(yaml(`${image}    extends: base\n    environment: [GITHUB_TOKEN=x]\n  base:\n    environment: [GITHUB_TOKEN=${KEY}]\n`), ["secret-literal:high compose.yml:7"]);
+  // Not replaced it is told once, and what no server has to do with is left alone.
+  assert.deepEqual(yaml(`x-env: &env\n  GITHUB_TOKEN: ${KEY}\n${image}    environment:\n      <<: *env\n      A: x\n`), ["secret-literal:high compose.yml:2"]);
+  assert.deepEqual(yaml(`x-env: &env\n  GITHUB_TOKEN: \${GH}\n${image}    environment:\n      <<: *env\n      GITHUB_TOKEN: x\n`), []);
+});

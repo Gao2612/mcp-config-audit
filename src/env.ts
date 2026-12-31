@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { makeSetting } from "./settings.js";
+import { makeSetting, replaced } from "./settings.js";
 import { locAt, type TextDoc } from "./tree.js";
 import type { Setting } from "./types.js";
 
@@ -17,8 +17,9 @@ export function isEnvTemplate(name: string): boolean {
   return /(?:^|[._-])(?:example|examples|sample|template|tmpl|dist|defaults?)(?:$|[._-])/i.test(name);
 }
 
-/** The variables of an env file, the last one of a name, and the ones it only shows, as in `# AUTH_REQUIRED=true`. */
-export function readEnv(doc: TextDoc): { set: Setting[]; shown: Setting[] } {
+/** The variables of an env file, the last one of a name, the ones before it, and the ones it only shows, as in `# AUTH_REQUIRED=true`. */
+export function readEnv(doc: TextDoc): { set: Setting[]; earlier: Setting[]; shown: Setting[] } {
+  const all: Setting[] = [];
   const out = new Map<string, Setting>();
   const shown: Setting[] = [];
   const { text } = doc;
@@ -41,11 +42,13 @@ export function readEnv(doc: TextDoc): { set: Setting[]; shown: Setting[] } {
       }
       value ??= text.slice(start, end).replace(/(?:^|[ \t])#.*$/s, "").trim();
       out.delete(m[1]);
-      out.set(m[1], makeSetting(m[1], value, "env", locAt(doc, at + m[0].search(/\S/), m[1])));
+      const x = makeSetting(m[1], value, "env", locAt(doc, at + m[0].search(/\S/), m[1]));
+      out.set(m[1], x);
+      all.push(x);
     }
     at = next;
   }
-  return { set: [...out.values()], shown };
+  return { set: [...out.values()], earlier: replaced(all, out), shown };
 }
 
 function lineEnd(text: string, from: number): number {

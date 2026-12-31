@@ -75,6 +75,80 @@ test("compose: only the .env of the project counts", () => {
   assert.deepEqual(checks(auditFiles({ "compose.yml": main, "parts/notes.yml": compose(port), "parts/.env": "BIND=0.0.0.0\n" })), OPEN);
 });
 
+test("compose: a credential that a server takes from .env is in that .env", () => {
+  // Put together here, so that no scanner takes it for a real one.
+  const key = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+  const found = (files: Record<string, string | object>) => {
+    const r = auditFiles(files);
+    assert.ok(!JSON.stringify(r).includes(key));
+    return r.findings.filter((f) => f.check.startsWith("secret-")).map((f) => `${f.check}:${f.severity} ${f.file}:${f.line}`);
+  };
+  const env = `A=1\nGH=${key}\n`;
+  const here = ["secret-literal:high .env:2"];
+  const uses: object[] = [
+    { environment: { GITHUB_TOKEN: "${GH}" } },
+    { environment: ["GITHUB_TOKEN=${GH:?set it}"] },
+    { environment: ["GH"] },
+    { environment: { GH: null } },
+    { environment: { AUTH: "Bearer $GH" } },
+    { command: "serve --token ${GH:-}" },
+    { command: ["serve", "--token=${GH}"] },
+    { environment: { GITHUB_TOKEN: "${NONE:-${GH}}" } }
+  ];
+  for (const service of uses) assert.deepEqual(found({ "compose.yml": compose(service), ".env": env }), here, JSON.stringify(service));
+  assert.deepEqual(found({ "compose.yml": compose({ environment: { GITHUB_TOKEN: "${B}" } }), ".env": `B=\${GH}\nGH=${key}\n` }), here);
+  assert.deepEqual(found({ "compose.yml": compose({ env_file: ".env", environment: { GH: "${GH}" } }), ".env": env }), here);
+  assert.deepEqual(found({ "compose.yml": { include: ["parts/notes.yml"] }, "parts/notes.yml": compose(uses[0]), ".env": env }), here);
+
+  // Not used by the server, not the file that Compose reads, or left out by Git.
+  assert.deepEqual(found({ "compose.yml": compose({ environment: { A: "${A}" } }), ".env": env }), []);
+  assert.deepEqual(found({ "compose.yml": compose({}, { web: { image: "nginx:1", environment: { GITHUB_TOKEN: "${GH}" } } }), ".env": env }), []);
+  assert.deepEqual(found({ "deploy/compose.yml": compose(uses[0]), ".env": env }), []);
+  assert.deepEqual(found({ "compose.yml": compose(uses[0]), ".env": env, ".git/HEAD": "ref: refs/heads/main\n", ".gitignore": ".env\n" }), []);
+  for (const value of ["", "your-token-here", "${GH_TOKEN}", "<token>"]) assert.deepEqual(found({ "compose.yml": compose(uses[0]), ".env": `GH=${value}\n` }), [], value);
+});
+
+test("compose: variables that lead to thousands of others are followed once each", () => {
+  // Three lines of 14 names each lead from R to 2,744 others.
+  const row = (name: string) => Array.from({ length: 14 }, (_, i) => `\${${name}${i}_}`).join("");
+  const every = Array.from({ length: 14 }, (_, i) => i);
+  const tree = (leaf: (n: number) => string) =>
+    [`R=${row("a")}`, ...every.map((i) => `a${i}_=${row(`b${i}_`)}`), ...every.flatMap((i) => every.map((j) => `b${i}_${j}_=${row(`c${i}_${j}_`)}`)), ...every.flatMap((i) => every.flatMap((j) => every.map((k) => `c${i}_${j}_${k}_=${leaf(i * 196 + j * 14 + k)}`)))].join("\n");
+  const services = (n: number, service: (i: number) => object) => ({ services: Object.fromEntries(Array.from({ length: n }, (_, i) => [`mcp-${i}`, { image: "acme/notes-mcp:1", ...service(i) }])) });
+  const lines = services(1, () => ({ environment: Object.fromEntries(Array.from({ length: 60_000 }, (_, i) => [`A${i}`, "${R}"])) }));
+  const many = services(4000, () => ({ environment: ["X=${R}"] }));
+  const again = `services:\n  notes-mcp:\n    image: acme/notes-mcp:1\n    environment:\n${Array.from({ length: 40_000 }, (_, i) => `      A: "\${c0_0_${i % 14}_}${i}"\n`).join("")}`;
+  const start = Date.now();
+  for (const compose of [lines, many, again]) assert.equal(auditFiles({ "compose.yml": compose, ".env": tree(() => "") }).findings.length, 0);
+  // Every key is found, and told once.
+  const key = (n: number) => `ghp_${String(n).padStart(4, "0")}${"a1B2c3D4e5".repeat(4).slice(0, 32)}`;
+  assert.equal(auditFiles({ "compose.yml": many, ".env": tree(key) }).findings.length, 14 ** 3);
+  // It took minutes, or all the memory there is, when each value kept the names it leads to.
+  assert.ok(Date.now() - start < 15_000, `${Date.now() - start} ms`);
+});
+
+test("compose: a variable that several servers use counts for the one that others can reach", () => {
+  const at = (first: object, second: object) => auditFiles({ "compose.yml": { services: { "a-mcp": { image: "a/mcp:1", environment: ["DB_PASSWORD=${PW}"], ...first }, "b-mcp": { image: "b/mcp:1", environment: ["DB_PASSWORD=${PW}"], ...second } } }, ".env": "PW_DB=${PW}\nPW_PASSWORD=changeme\nPW=${PW_PASSWORD}\n" }).findings.filter((f) => f.file === ".env").map((f) => `${f.check}:${f.severity} ${f.server}:${f.line}`);
+  const open = { ports: ["8000:8000"] };
+  assert.deepEqual(at({}, {}), ["secret-common:low a-mcp:2"]);
+  assert.deepEqual(at({}, open), ["secret-common:medium b-mcp:2"]);
+  assert.deepEqual(at(open, {}), ["secret-common:medium a-mcp:2"]);
+});
+
+test("an env file that a server is started with is not left out in silence when it is too large", () => {
+  const big = `${"# filler\n".repeat(300_000)}A=1\n`;
+  const unread = (files: Record<string, string | object>) => auditFiles(files).unread.map((u) => [u.file, u.reason]);
+  const said = [[".env", "could not be opened, or is larger than 2 MB"]];
+  assert.deepEqual(unread({ "compose.yml": compose({ env_file: ".env" }), ".env": big }), said);
+  assert.deepEqual(unread({ "compose.yml": compose({ environment: { A: "${A}" } }), ".env": big }), said);
+  assert.deepEqual(unread({ "mcp.json": { mcpServers: { notes: { command: "node", envFile: ".env" } } }, ".env": big }), said);
+  assert.equal(auditFiles({ "compose.yml": compose({ env_file: ".env" }), ".env": big }).summary.score, null);
+  // One that is not here is another matter, and so is one that no MCP server has to do with.
+  assert.deepEqual(unread({ "compose.yml": compose({ env_file: ".env" }) }), []);
+  const ok = { "mcp.json": { mcpServers: { ok: { command: "node" } } } };
+  assert.deepEqual(unread({ ...ok, "web/compose.yml": { services: { web: { image: "nginx:1", env_file: ".env", environment: { A: "${A}" } } } }, "web/.env": big }), []);
+});
+
 test("compose: hostile variables are read in one pass", () => {
   const start = Date.now();
   const big = 1_500_000;
