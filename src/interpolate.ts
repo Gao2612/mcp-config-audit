@@ -28,8 +28,13 @@ class Unreadable extends Error {}
 export class Interpolation {
   /** Names by the path of the value they are used in. */
   readonly used = new Map<string, Set<string>>();
+  /** The same for every name that the .env knows, also where its value is not filled in. */
+  readonly asked = new Map<string, Set<string>>();
+  private asking = new Set<string>();
   private added = 0;
   private readonly known = new Map<string, string | undefined>();
+  /** What the value of a name is itself filled in from. */
+  private readonly through = new Map<string, Set<string>>();
   constructor(private readonly env: Lookup) {}
 
   tree(node: TNode): TNode {
@@ -44,27 +49,44 @@ export class Interpolation {
     }
     if (typeof node.value !== "string" || !node.value.includes("$")) return node;
     const names = new Set<string>();
-    const text = this.text(node.value, names);
+    const text = this.ask(node.path, () => this.text(node.value as string, names));
     if (names.size === 0) return node;
     this.used.set(node.path, names);
     return { ...node, value: text === "true" ? true : text === "false" ? false : text };
   }
 
   private passed(node: TNode & { kind: "scalar" }, name: string, before: string): TNode {
-    const raw = this.value(name);
+    const raw = this.ask(node.path, () => this.value(name));
     if (raw === undefined) return node;
     this.used.set(node.path, new Set([name]));
     return { ...node, value: before + (raw === "" || isOpen(name, raw) ? raw : `\${${name}}`) };
   }
 
+  private ask<T>(path: string, read: () => T): T {
+    this.asking = new Set();
+    const out = read();
+    if (this.asking.size > 0) this.asked.set(path, this.asking);
+    return out;
+  }
+
   /** What the .env says, with the variables in it filled in. */
   private value(name: string, depth = 0): string | undefined {
-    if (this.known.has(name)) return this.known.get(name);
+    if (this.known.has(name)) {
+      if (this.known.get(name) !== undefined) this.asking.add(name);
+      for (const n of this.through.get(name) ?? []) this.asking.add(n);
+      return this.known.get(name);
+    }
     let raw = this.env(name);
+    if (raw !== undefined) this.asking.add(name);
     if (raw?.includes("$") && depth < MAX_DEPTH && raw.length <= MAX_VALUE) {
       // One that leads back to itself stays as it is.
       this.known.set(name, raw);
+      const before = this.asking;
+      this.asking = new Set();
       raw = this.text(raw, new Set(), depth + 1);
+      this.through.set(name, this.asking);
+      for (const n of this.asking) before.add(n);
+      this.asking = before;
     }
     this.known.set(name, raw);
     return raw;

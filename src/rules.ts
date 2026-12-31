@@ -67,13 +67,14 @@ function adder(s: ServerDecl, hits: Hit[]): Add {
 }
 
 /** What the server does not get opens nothing, but whoever has the file has the credential in it. */
-function credentialsAside(s: ServerDecl, { kind, example, settings, beside }: Aside, hits: Hit[]): void {
+function credentialsAside(s: ServerDecl, { kind, example, settings, beside, inUse }: Aside, hits: Hit[]): void {
   const file: ServerDecl = { ...s, kind, example, settings: beside, aside: [] };
   const add = adder(file, hits);
+  const reachable = inUse && exposure(s).scope === "any";
   for (const x of settings) {
     credential(file, x, (check, ...rest) => {
-      if (check !== "secret-common") add(check, ...rest);
-    }, showSetting(x.name, x.value), false);
+      if (check !== "secret-common" || inUse) add(check, ...rest);
+    }, showSetting(x.name, x.value), reachable);
   }
 }
 

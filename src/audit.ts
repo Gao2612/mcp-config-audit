@@ -11,7 +11,7 @@ import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer, setAside } from "./extract.js";
 import { extractKubernetes, isTemplate, KUBE_HINT, type KubeObject, kubeObjects, largeManifest } from "./kubernetes.js";
 import { chartObjects, chartOf, outerCharts, type Reader } from "./helm.js";
-import { Interpolation, type Lookup } from "./interpolate.js";
+import { Interpolation } from "./interpolate.js";
 import { evaluate } from "./rules.js";
 import { squeeze } from "./squeeze.js";
 import { shellServers } from "./shell.js";
@@ -613,13 +613,19 @@ function readText(job: Job, rel: string, text: string, { single, projects, unrea
   }
   if (/\.ya?ml$/i.test(name) || job.compose) {
     const compose = job.compose || isComposeFile(name);
+    let source: ((s: ServerDecl) => void) | undefined;
     // A template is no YAML until it is filled in, and a chart's templates are read together with its values.
     let kube = !compose && !chartOf(file, charts) && KUBE_HINT.test(text) && /^apiVersion:/m.test(text);
     const template = kube && isTemplate(text);
     if (!compose && !kube && !SMITHERY.test(name) && !hints(YAML_HINT, text)) return [];
     const parsed = parseYaml(rel, text);
     if (compose) {
-      const fill = new Interpolation(settings.project([...(job.project === undefined ? [] : [job.project]), path.dirname(file)]));
+      const known = settings.project([...(job.project === undefined ? [] : [job.project]), path.dirname(file)]);
+      const fill = new Interpolation((name) => {
+        const from = known(name);
+        return from && (from.setting.value ?? "");
+      });
+      source = (s) => fromProject(s, fill.asked, known);
       parsed.roots = parsed.roots.map((r) => fill.tree(r));
       if (fill.used.size > 0) filled.set(rel, fill.used);
     }
@@ -633,6 +639,7 @@ function readText(job: Job, rel: string, text: string, { single, projects, unrea
       if (!compose && !(single && props(r).some((p) => p.key === "services"))) return extractServers(parsed.doc, r, name);
       const inProject = single || projects.isMcp(path.dirname(file));
       const servers = extractCompose(parsed.doc, r, inProject, job.service === undefined ? undefined : new Set([job.service]));
+      if (source) servers.forEach(source);
       for (const ref of composeRefs(r, servers)) refer(file, ref, servers.length > 0 || inProject || /mcp/i.test(text));
       return [...servers, ...(job.compose ? [] : extractServers(parsed.doc, r, name))];
     });
@@ -685,12 +692,29 @@ function readEnvFile(file: string, rel: string, inMcpProject: boolean, env: EnvI
   return [s];
 }
 
+/** A key that a Compose file takes from the .env beside it is in that .env. */
+function fromProject(s: ServerDecl, asked: ReadonlyMap<string, Set<string>>, known: Project): void {
+  if (asked.size === 0) return;
+  const names = new Set([...s.settings, ...s.launch, ...s.args, ...s.aside.flatMap((a) => a.settings)].flatMap((x) => [...(asked.get(x.loc.path) ?? [])]));
+  const byFile = new Map<Setting[], Setting[]>();
+  for (const name of names) {
+    const from = known(name);
+    const same = from && byFile.get(from.beside);
+    if (same) same.push(from.setting);
+    else if (from) byFile.set(from.beside, [from.setting]);
+  }
+  for (const [beside, settings] of byFile) setAside(s, "env-file", settings, beside, undefined, true);
+}
+
+/** A variable of a Compose project, and the file it is in. */
+type Project = (name: string) => { setting: Setting; beside: Setting[] } | undefined;
+
 /** Env files that servers are started with. */
 class EnvIndex {
   readonly used = new Set<string>();
   private readonly known = new Map<string, ReturnType<typeof readEnv> | undefined>();
   private readonly git = new Map<string, Buffer | undefined>();
-  private readonly named = new Map<string, Map<string, string>>();
+  private readonly named = new Map<string, Map<string, Setting>>();
   readonly bundles: UnpackedBundles;
   private filled = 0;
   constructor(private readonly base: string, private readonly exclude: string[]) {
@@ -724,16 +748,16 @@ class EnvIndex {
   }
 
   /** What the .env of a Compose project says, the first folder that knows a name first. */
-  project(folders: string[]): Lookup {
+  project(folders: string[]): Project {
     const files = [...new Set(folders)].flatMap((dir) => {
       const file = path.join(dir, ".env");
       return isFile(file) && !outside(this.base, file) && !excluded(toRelative(this.base, file), this.exclude) ? [file] : [];
     });
     return (name) => {
       for (const file of files) {
-        if (!this.named.has(file)) this.named.set(file, new Map(this.read(file)?.set.map((x) => [x.name, x.value ?? ""])));
-        const value = this.named.get(file)?.get(name);
-        if (value !== undefined) return value;
+        if (!this.named.has(file)) this.named.set(file, new Map(this.read(file)?.set.map((x) => [x.name, x])));
+        const setting = this.named.get(file)?.get(name);
+        if (setting) return { setting, beside: this.read(file)?.set ?? [] };
       }
       return undefined;
     };
@@ -841,7 +865,7 @@ function bundleEnv(rel: string, { set, earlier, shown }: ReturnType<typeof readE
     ...newServer(main?.name ?? name, "env-file", { ...set[0].loc }),
     settings,
     packed: { file: rel, secretsOnly },
-    aside: earlier.length > 0 ? [{ kind: "env-file", example: isEnvTemplate(name) ? "plain" : undefined, settings: earlier, beside: set }] : []
+    aside: earlier.length > 0 ? [{ kind: "env-file", example: isEnvTemplate(name) ? "plain" : undefined, settings: earlier, beside: set, inUse: false }] : []
   });
   if (!loaded) return [{ ...make(set, true), example: isEnvTemplate(name) ? "plain" : undefined }];
   const names = new Set(main?.settings.filter((x) => x.origin === "env").map((x) => x.name));

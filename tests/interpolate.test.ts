@@ -75,6 +75,39 @@ test("compose: only the .env of the project counts", () => {
   assert.deepEqual(checks(auditFiles({ "compose.yml": main, "parts/notes.yml": compose(port), "parts/.env": "BIND=0.0.0.0\n" })), OPEN);
 });
 
+test("compose: a credential that a server takes from .env is in that .env", () => {
+  // Put together here, so that no scanner takes it for a real one.
+  const key = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+  const found = (files: Record<string, string | object>) => {
+    const r = auditFiles(files);
+    assert.ok(!JSON.stringify(r).includes(key));
+    return r.findings.filter((f) => f.check.startsWith("secret-")).map((f) => `${f.check}:${f.severity} ${f.file}:${f.line}`);
+  };
+  const env = `A=1\nGH=${key}\n`;
+  const here = ["secret-literal:high .env:2"];
+  const uses: object[] = [
+    { environment: { GITHUB_TOKEN: "${GH}" } },
+    { environment: ["GITHUB_TOKEN=${GH:?set it}"] },
+    { environment: ["GH"] },
+    { environment: { GH: null } },
+    { environment: { AUTH: "Bearer $GH" } },
+    { command: "serve --token ${GH:-}" },
+    { command: ["serve", "--token=${GH}"] },
+    { environment: { GITHUB_TOKEN: "${NONE:-${GH}}" } }
+  ];
+  for (const service of uses) assert.deepEqual(found({ "compose.yml": compose(service), ".env": env }), here, JSON.stringify(service));
+  assert.deepEqual(found({ "compose.yml": compose({ environment: { GITHUB_TOKEN: "${B}" } }), ".env": `B=\${GH}\nGH=${key}\n` }), here);
+  assert.deepEqual(found({ "compose.yml": compose({ env_file: ".env", environment: { GH: "${GH}" } }), ".env": env }), here);
+  assert.deepEqual(found({ "compose.yml": { include: ["parts/notes.yml"] }, "parts/notes.yml": compose(uses[0]), ".env": env }), here);
+
+  // Not used by the server, not the file that Compose reads, or left out by Git.
+  assert.deepEqual(found({ "compose.yml": compose({ environment: { A: "${A}" } }), ".env": env }), []);
+  assert.deepEqual(found({ "compose.yml": compose({}, { web: { image: "nginx:1", environment: { GITHUB_TOKEN: "${GH}" } } }), ".env": env }), []);
+  assert.deepEqual(found({ "deploy/compose.yml": compose(uses[0]), ".env": env }), []);
+  assert.deepEqual(found({ "compose.yml": compose(uses[0]), ".env": env, ".git/HEAD": "ref: refs/heads/main\n", ".gitignore": ".env\n" }), []);
+  for (const value of ["", "your-token-here", "${GH_TOKEN}", "<token>"]) assert.deepEqual(found({ "compose.yml": compose(uses[0]), ".env": `GH=${value}\n` }), [], value);
+});
+
 test("compose: hostile variables are read in one pass", () => {
   const start = Date.now();
   const big = 1_500_000;

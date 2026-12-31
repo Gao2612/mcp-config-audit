@@ -52,8 +52,8 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
   };
 }
 
-export function setAside(s: ServerDecl, kind: ServerKind, settings: Setting[], beside: Setting[], example?: ServerDecl["example"]): void {
-  if (settings.length > 0) s.aside.push({ kind, example, settings, beside });
+export function setAside(s: ServerDecl, kind: ServerKind, settings: Setting[], beside: Setting[], example?: ServerDecl["example"], inUse = false): void {
+  if (settings.length > 0) s.aside.push({ kind, example, settings, beside, inUse });
 }
 
 /** Everything a JSON or YAML document says about MCP servers. Empty when it is about something else. */
