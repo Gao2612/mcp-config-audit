@@ -66,7 +66,7 @@ Formats are `text`, `json` and `sarif`. Exit codes are 0 for done, 1 when `--fai
 Name a release, or its full commit for a reference that cannot move:
 
 ```yaml
-- uses: Gao2612/mcp-config-audit@v0.1.5
+- uses: Gao2612/mcp-config-audit@v0.1.9
   with:
     target: "."
     fail-on: "high"
