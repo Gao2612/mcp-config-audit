@@ -5,6 +5,7 @@ import { readChartArchive } from "./archive.js";
 import { npmCredentials, privateKeys } from "./credentials.js";
 import { CHECKS } from "./checks.js";
 import { readBundle, unpackedFiles } from "./bundle.js";
+import { decode } from "./decode.js";
 import { examples, isGuide } from "./docs.js";
 import { isEnvFile, isEnvTemplate, readEnv, staysLocal } from "./env.js";
 import { type ComposeRef, composeRefs, expandNested, extractCompose, extractDockerfile, extractScripts, extractServers, CLIENT_SIGN_IN, isComposeFile, newServer } from "./extract.js";
@@ -12,6 +13,7 @@ import { extractKubernetes, isTemplate, KUBE_HINT, type KubeObject, kubeObjects,
 import { chartObjects, chartOf, outerCharts, type Reader } from "./helm.js";
 import { Interpolation, type Lookup } from "./interpolate.js";
 import { evaluate } from "./rules.js";
+import { squeeze } from "./squeeze.js";
 import { shellServers } from "./shell.js";
 import { parseToml } from "./toml.js";
 import { get, type Origin, parseJson, parseYaml, type ParsedDoc, props, makeDoc, str } from "./tree.js";
@@ -37,8 +39,11 @@ const SKIP_JSON = /^(?:package-lock|npm-shrinkwrap|tsconfig[\w.-]*|composer\.loc
 /** A file without any of these words cannot hold what the extractors look for. */
 const JSON_HINT = /mcpServers|mcp_servers|context_servers|modelcontextprotocol|manifest_version|dxt_version|inputSchema|input_schema|readOnlyHint|"mcp"|"servers"|registryType|registry_type|serverInfo|protocolVersion|chat\.tools\.|enableAllProjectMcpServers|bypassPermissions|mcp__/;
 const YAML_HINT = /mcpServers|mcp_servers|context_servers|^extensions:\s*$/m;
-/** Words that settle it, for files too large to read in full. */
-const STRONG_HINT = /mcpServers|mcp_servers|context_servers|modelcontextprotocol|"mcp_config"|enableAllProjectMcpServers/;
+/** Words that settle it, for files that are too large to be read in full without any padding. */
+const STRONG_HINT = /mcpServers|mcp_servers|context_servers|modelcontextprotocol|"mcp_config"|enableAllProjectMcpServers|"chat\.tools\.[\w.]{0,20}autoApprove"|"mcp"\s{0,100}:\s{0,100}\{\s{0,100}"servers"/;
+/** The extensions of Goose, and a list of tools. */
+const isLargeGoose = (text: string): boolean => /^extensions:[ \t]*\r?$/m.test(text) && /^[ \t]+type:[ \t]*["']?(?:stdio|sse|streamable_http)\b/m.test(text);
+const isLargeToolsList = (text: string): boolean => /"tools"\s{0,100}:\s{0,100}\[/.test(text) && /"inputSchema"\s{0,100}:\s{0,100}\{/.test(text);
 const SMITHERY = /^smithery\.ya?ml$/i;
 const MCP_NAME = /mcp|claude_desktop_config|^server\.json$|^manifest\.json$/i;
 const CLIENT_DIR = /^\.(?:vscode|cursor|claude|codex|gemini|continue|windsurf|roo|kiro|amazonq|zed|cline|opencode|goose|junie|trae|qwen|mcp)$/i;
@@ -107,7 +112,8 @@ export function audit(options: AuditOptions): AuditResult {
       audited.push({ file, kinds: [...new Set(here.map((s) => s.kind))], servers: [...new Set(here.map((s) => s.name))] });
     }
   };
-  for (const job of queue) take(job.file, (rel) => readFile({ ...job, project: started.get(job.file) }, rel, single, projects, unread, refer, manifests, charts, settings, filled));
+  const on: Reading = { single, projects, unread, refer, manifests, charts, settings, filled };
+  for (const job of queue) take(job.file, (rel) => readFile({ ...job, project: started.get(job.file) }, rel, on));
   // A bundle can lie in another one.
   const looked = new Set<string>();
   const walked = new Set(envFiles);
@@ -334,7 +340,10 @@ function chartReader(base: string, exclude: string[], budget: { unpacked: number
   return {
     relative: (file) => toRelative(base, file),
     excluded: (file) => excluded(toRelative(base, file), exclude),
-    text: (file) => bytes(file, MAX_BYTES)?.toString("utf8").replace(/^\ufeff/, ""),
+    text: (file) => {
+      const data = bytes(file, MAX_BYTES);
+      return data && decode(data);
+    },
     list: (dir) => {
       const inside = find(dir);
       if (inside) return [...(inside.folders.get(inside.name) ?? [])].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, isFolder]) => ({ name, isDirectory: () => isFolder }));
@@ -510,45 +519,76 @@ function isCandidate(name: string): boolean {
   return (/\.(?:json|jsonc|json5)$/i.test(name) && !SKIP_JSON.test(name)) || /\.ya?ml$/i.test(name) || /\.toml$/i.test(name) || isDockerfile(name) || /\.(?:mcpb|dxt)$/i.test(name) || isGuide(name) || isEnvFile(name);
 }
 
+/** What reading a file needs to know of the others, and adds to. */
+interface Reading {
+  single: boolean;
+  projects: ProjectIndex;
+  unread: SkippedFile[];
+  refer: Refer;
+  manifests: Manifests;
+  charts: Set<string>;
+  settings: EnvIndex;
+  filled: Filled;
+}
+
 function readStart(file: string, bytes: number): string {
   const data = Buffer.alloc(bytes);
   const fd = fs.openSync(file, "r");
   try {
-    return data.toString("utf8", 0, fs.readSync(fd, data, 0, bytes, 0));
+    return decode(data.subarray(0, fs.readSync(fd, data, 0, bytes, 0)));
   } finally {
     fs.closeSync(fd);
   }
 }
 
-function readFile(job: Job, rel: string, single: boolean, projects: ProjectIndex, unread: SkippedFile[], refer: Refer, manifests: Manifests, charts: Set<string>, settings: EnvIndex, filled: Filled): ServerDecl[] {
-  const file = job.file;
+function readFile(job: Job, rel: string, on: Reading): ServerDecl[] {
+  const { file } = job;
   const name = path.basename(file);
-  if (/\.(?:mcpb|dxt)$/i.test(name)) return readPacked(file, rel, settings, unread);
+  if (/\.(?:mcpb|dxt)$/i.test(name)) return readPacked(file, rel, on.settings, on.unread);
   let text: string;
+  let size = 0;
   try {
-    const size = fs.statSync(file).size;
+    ({ size } = fs.statSync(file));
     if (size > MAX_BYTES) {
-      // Padding is a cheap way to be skipped, so what a large file is about still counts.
-      const peek = readStart(file, Math.min(size, MAX_PEEK_BYTES));
-      const compose = isComposeFile(name) || job.compose;
-      let about = compose || isDockerfile(name) ? /mcp/i.test(peek) || projects.isMcp(path.dirname(file)) : hints(STRONG_HINT, peek);
-      if (!about && !compose && /\.ya?ml$/i.test(name) && !chartOf(file, charts)) {
-        const holds = largeManifest(rel, peek, MAX_BYTES);
-        about = holds === "server" || (size > MAX_PEEK_BYTES && KUBE_HINT.test(peek));
-        if (holds === "around") manifests.at(path.dirname(file)).large.push(rel);
-      }
-      if (single || MCP_NAME.test(name) || SMITHERY.test(name) || about || (size > MAX_PEEK_BYTES && isTelling(name))) unread.push({ file: rel, reason: TOO_LARGE });
+      if (matters(job, rel, size, on)) on.unread.push({ file: rel, reason: TOO_LARGE });
       return [];
     }
-    const bytes = fs.readFileSync(file);
-    if (bytes.length % 2 === 0 && bytes[0] === 0xfe && bytes[1] === 0xff) bytes.swap16();
-    const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe;
-    text = bytes.toString(utf16 ? "utf16le" : "utf8");
+    text = decode(fs.readFileSync(file));
   } catch (e) {
-    unread.push({ file: rel, reason: `could not be opened: ${(e as NodeJS.ErrnoException).code ?? "error"}` });
+    // It was opened, and what is in it could not be told.
+    if (size > MAX_BYTES && (e as NodeJS.ErrnoException).code === undefined) {
+      on.unread.push({ file: rel, reason: TOO_LARGE });
+      return [];
+    }
+    on.unread.push({ file: rel, reason: `could not be opened: ${(e as NodeJS.ErrnoException).code ?? "error"}` });
     return [];
   }
+  return readText(job, rel, text, on);
+}
 
+/** Whether a file that is too large to be read in full is about MCP. Padding is a cheap way to be skipped. */
+function matters(job: Job, rel: string, size: number, on: Reading): boolean {
+  const { file } = job;
+  const name = path.basename(file);
+  if (on.single || MCP_NAME.test(name) || SMITHERY.test(name) || (size > MAX_PEEK_BYTES && isTelling(name))) return true;
+  const peek = readStart(file, Math.min(size, MAX_PEEK_BYTES));
+  if (isComposeFile(name) || job.compose || isDockerfile(name)) {
+    if (/mcp/i.test(peek) || on.projects.isMcp(path.dirname(file))) return true;
+  } else if (hints(STRONG_HINT, peek)) return true;
+  else if (/\.ya?ml$/i.test(name) && !chartOf(file, on.charts)) {
+    const holds = largeManifest(rel, peek, MAX_BYTES);
+    if (holds === "server" || (size > MAX_PEEK_BYTES && KUBE_HINT.test(peek))) return true;
+    if (holds === "around") on.manifests.at(path.dirname(file)).large.push(rel);
+  }
+  const small = size > MAX_PEEK_BYTES ? undefined : squeeze(name, peek, MAX_BYTES);
+  if (small === undefined) return /\.ya?ml$/i.test(name) ? isLargeGoose(peek) : /\.jsonc?$|\.json5$/i.test(name) && isLargeToolsList(peek);
+  // What it would add to is thrown away.
+  return readText(job, rel, small, { ...on, unread: [], refer: () => undefined, manifests: new Manifests(), settings: on.settings.fresh(), filled: new Map() }).length > 0;
+}
+
+function readText(job: Job, rel: string, text: string, { single, projects, unread, refer, manifests, charts, settings, filled }: Reading): ServerDecl[] {
+  const { file } = job;
+  const name = path.basename(file);
   if (/\.mdx?$/i.test(name)) return readGuide(text, rel, projects.isMcp(path.dirname(file)));
   if (/\.toml$/i.test(name)) {
     if (!hints(/\b(?:mcp_servers|mcpServers)\b|^sandbox_mode\b/m, text)) return [];
@@ -654,13 +694,17 @@ class EnvIndex {
     let text: string;
     try {
       if (!isFile(file) || fs.statSync(file).size > MAX_BYTES) return undefined;
-      text = fs.readFileSync(file, "utf8");
+      text = decode(fs.readFileSync(file));
     } catch {
       return undefined;
     }
     const local = !isEnvTemplate(path.basename(file)) && staysLocal(file, this.git);
     const { set, shown } = readEnv(makeDoc(toRelative(this.base, file), text));
     return { set: set.map((x) => ({ ...x, local })), shown };
+  }
+
+  fresh(): EnvIndex {
+    return new EnvIndex(this.base, this.exclude);
   }
 
   leftOut(rel: string): boolean {
@@ -869,7 +913,9 @@ class ProjectIndex {
       try {
         const f = path.join(dir, name);
         const st = fs.lstatSync(f);
-        return st.isFile() && st.size <= MAX_BYTES ? fs.readFileSync(f, "utf8") : undefined;
+        if (!st.isFile() || st.size > MAX_PEEK_BYTES) return undefined;
+        const text = decode(fs.readFileSync(f));
+        return st.size <= MAX_BYTES ? text : squeeze(name, text, MAX_BYTES);
       } catch {
         return undefined;
       }

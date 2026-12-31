@@ -56,7 +56,7 @@ node dist/cli.js . --exclude tests --fail-on high
 写发布版本号，或写它的完整提交号，这样指向的内容不会再变：
 
 ```yaml
-- uses: Gao2612/mcp-config-audit@v0.1.5
+- uses: Gao2612/mcp-config-audit@v0.1.9
   with:
     target: "."
     fail-on: "high"
@@ -71,7 +71,7 @@ node dist/cli.js . --exclude tests --fail-on high
 
 安装说明里的示例只是一种写法，所以大多数问题最高只算 medium。重复的示例只算一次，同一文件夹的说明里敞开端口也只算一次，敞开但带令牌的只作提示，文字里已经提醒不要照做的只作提示。
 
-没找到 MCP 配置、只找到说明里的示例或环境变量文件，或有配置文件没能完整读取（文件损坏、超过 2 MB、链接指到文件夹外面）时，不给分。太大的 Kubernetes 清单，里面有 server，或旁边有 server 而清单里有 Service、路由或集群角色时，才算没读完。这些情况下 `--fail-on` 都算失败，所以空扫描不会被当成没问题。
+没找到 MCP 配置、只找到说明里的示例或环境变量文件，或有配置文件没能完整读取（文件损坏、超过 2 MB、链接指到文件夹外面）时，不给分。太大的文件，里面有 MCP 配置时才算没读完；判断时会跳过空白、注释和很长的字符串。Kubernetes 清单则是里面有 server，或旁边有 server 而清单里有 Service、路由或集群角色时，才算没读完。这些情况下 `--fail-on` 都算失败，所以空扫描不会被当成没问题。
 
 ## 自测
 

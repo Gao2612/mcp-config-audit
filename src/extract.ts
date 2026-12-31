@@ -134,6 +134,8 @@ function fromClientConfig(doc: TextDoc, root: TNode, base: string): ServerDecl[]
     seen.add(holder);
     for (const e of servers) out.push(fromEntry(doc, e.name, locAt(doc, e.at, e.node.path), e.node));
   };
+  // Where a web API is served from is written down in the same place, always as a list.
+  const isApi = !/mcp/.test(base) && str(get(root, "openapi", "swagger")) !== undefined && get(root, "info")?.kind === "object" && get(root, "paths", "webhooks", "components") !== undefined;
   const walk = (node: TNode, depth: number): void => {
     for (const p of props(node)) {
       if (SERVER_MAP_KEYS.has(p.key)) take(p.value, false);
@@ -142,7 +144,7 @@ function fromClientConfig(doc: TextDoc, root: TNode, base: string): ServerDecl[]
         if (servers) take(servers, false);
         // opencode: { "mcp": { "name": { "type": "local", "command": [...] } } }
         else take(p.value, true);
-      } else if (p.key === "servers" && depth === 0) take(p.value, true);
+      } else if (p.key === "servers" && depth === 0 && !(isApi && p.value.kind === "array" && p.value.items.every(isAddress))) take(p.value, true);
       if (depth < 4) walk(p.value, depth + 1);
     }
     if (depth < 3) for (const child of items(node)) walk(child, depth + 1);
@@ -151,6 +153,12 @@ function fromClientConfig(doc: TextDoc, root: TNode, base: string): ServerDecl[]
   // A plugin's .mcp.json may leave out the outer key.
   if (out.length === 0 && /^\.?mcp[\w.-]*\.json$/.test(base)) take(root, true);
   return out;
+}
+
+/** An entry with an address and nothing that only a client's entry has. */
+function isAddress(node: TNode): boolean {
+  const url = str(get(node, "url"));
+  return url !== undefined && !/\/(?:mcp|sse)\/?$/i.test(url) && props(node).every((p) => /^(?:url|description|variables|x-.*)$/.test(p.key));
 }
 
 function looksLikeEntry(node: TNode): boolean {
