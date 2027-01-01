@@ -49,6 +49,13 @@ node dist/cli.js downloaded.mcpb --format json --output report.json
 node dist/cli.js . --exclude tests --fail-on high
 ```
 
+Or install it as a command of its own. To update it, run `npm uninstall -g mcp-config-audit` first, because npm cannot replace a package that it built from a Git address:
+
+```bash
+npm install -g github:Gao2612/mcp-config-audit
+mcp-config-audit /path/to/project
+```
+
 ```text
 [HIGH] CA-002 Server listens on every network interface
   Where:   mcp.json:9:9  mcpServers.notes.args[3]

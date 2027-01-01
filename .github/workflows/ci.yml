@@ -24,6 +24,11 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run self-test
+      - name: Install it as a command from Git, and audit with it
+        run: |
+          npm install -g --prefix "$RUNNER_TEMP/command" "git+file://$PWD"
+          "$RUNNER_TEMP/command/bin/mcp-config-audit" samples/should-pass/stdio-local --fail-on low
+          "$RUNNER_TEMP/command/bin/mcp-config-audit" --self-test
 
   action:
     runs-on: ubuntu-latest

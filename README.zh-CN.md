@@ -49,6 +49,13 @@ node dist/cli.js downloaded.mcpb --format json --output report.json
 node dist/cli.js . --exclude tests --fail-on high
 ```
 
+也可以装成一条命令。更新时先运行 `npm uninstall -g mcp-config-audit`，因为 npm 换不掉自己从 Git 地址构建的包：
+
+```bash
+npm install -g github:Gao2612/mcp-config-audit
+mcp-config-audit /path/to/project
+```
+
 输出格式有 `text`、`json`、`sarif`。退出码：0 表示完成，1 表示 `--fail-on` 或 `--self-test` 没通过，2 表示用法不对。
 
 ### GitHub Action
