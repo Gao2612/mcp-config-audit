@@ -1,6 +1,7 @@
+import { classifySecret, knownToken, urlSecret } from "./secrets.js";
 import { makeSetting } from "./settings.js";
 import { type Loc, type Setting } from "./types.js";
-import { locAt, type TextDoc } from "./tree.js";
+import { locAt, locOf, type TextDoc, type TNode } from "./tree.js";
 
 export interface PrivateKey {
   /** `RSA private key`, and nothing of the key itself. */
@@ -9,6 +10,34 @@ export interface PrivateKey {
   /** Of no use without its passphrase. */
   locked: boolean;
 }
+
+/** The credentials in a line of text, such as a command, that are known by their own form or by their place in a URL. */
+export function credentialsInText(name: string, text: string, loc: (at: number) => Loc): Setting[] {
+  const out: Setting[] = [];
+  for (const m of text.matchAll(/[^\s"'`,;|()]+/g)) {
+    const known = knownToken(m[0]);
+    const url = known ? undefined : /[a-z][a-z\d+.-]{0,30}:\/\/.*$/i.exec(m[0])?.[0];
+    // A download can have a long random word in its path that is no secret.
+    const found = known?.match ?? (url !== undefined && urlSecret(url)?.part === "user info" ? url : undefined);
+    if (found !== undefined) out.push(makeSetting(name, found, "env", loc(m.index)));
+  }
+  return out;
+}
+
+/** The credentials anywhere in a part of a document, and the places where a variable may fill one in. */
+export function credentialsBelow(doc: TextDoc, node: TNode, leaveOut: ReadonlySet<string>, name = ""): Setting[] {
+  if (node.kind === "object") return node.props.flatMap((p) => (leaveOut.has(p.key) ? [] : credentialsBelow(doc, p.value, NOTHING, p.key)));
+  if (node.kind === "array") return node.items.flatMap((n) => credentialsBelow(doc, n, NOTHING, name));
+  if (typeof node.value !== "string") return [];
+  const loc = locOf(doc, node);
+  const pair = /^([\w.-]{1,200})=(.*)$/s.exec(node.value);
+  const [key, value] = pair ? [pair[1], pair[2]] : [name, node.value];
+  if (value.includes("$")) return [makeSetting(key, value, "env", loc)];
+  if (/\s/.test(value.trim())) return credentialsInText(key, value, () => loc);
+  return classifySecret(key, value) || urlSecret(value)?.part === "user info" ? [makeSetting(key, value, "env", loc)] : [];
+}
+
+const NOTHING: ReadonlySet<string> = new Set();
 
 const MAX_KEYS = 2000;
 /** An RSA key of 16384 bits takes about 13,000 characters. */

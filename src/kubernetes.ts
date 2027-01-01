@@ -1,4 +1,5 @@
 import { append } from "./append.js";
+import { credentialsBelow } from "./credentials.js";
 import { applyCommand, INFRASTRUCTURE, MCP_VARIABLE, newServer, setAside } from "./extract.js";
 import { makeSetting, replaced } from "./settings.js";
 import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, parseYaml } from "./tree.js";
@@ -140,6 +141,9 @@ function server(owner: Named, pod: Pod, container: TNode, world: World): ServerD
   const s = newServer(name, "kubernetes", locOf(doc, container));
   s.container = true;
   readEnvironment(s, owner, container, world);
+  // Such as the header of a probe.
+  const elsewhere = credentialsBelow(doc, container, READ_ELSEWHERE);
+  setAside(s, "kubernetes", elsewhere, elsewhere);
   const image = get(container, "image");
   if (str(image) !== undefined) s.args.push({ value: str(image) as string, loc: locOf(doc, image as TNode) });
   const command = words(get(container, "command"), doc);
@@ -195,6 +199,8 @@ function hostFolders(doc: TextDoc, spec: TNode, container: TNode): Mount[] {
     return path && str(path) !== undefined && readOnly.has(name) ? [{ source: str(path) as string, readOnly: readOnly.get(name) === true, loc: locOf(doc, path) }] : [];
   });
 }
+
+const READ_ELSEWHERE: ReadonlySet<string> = new Set(["env", "envFrom", "command", "args"]);
 
 function readEnvironment(s: ServerDecl, owner: Named, container: TNode, world: World): void {
   const found = new Map<string, Setting>();

@@ -4,6 +4,8 @@ import type { TNode } from "./tree.js";
 /** The values that Compose fills in, from the .env of the project. `undefined` when it is not set there. */
 export type Lookup = (name: string) => string | undefined;
 
+/** Where a name without a value stands for the variable of that name. */
+const TAKES_NAMES = /(?:^|\.)(?:environment|build\.args)$/;
 const MAX_DEPTH = 20;
 const MAX_VALUE = 200;
 /** How much longer all values of a file may become. */
@@ -42,11 +44,11 @@ export class Interpolation {
   tree(node: TNode): TNode {
     if (node.kind === "array") {
       // `- NAME` takes the value from outside.
-      const bare = /(?:^|\.)environment$/.test(node.path);
+      const bare = TAKES_NAMES.test(node.path);
       return { ...node, items: node.items.map((n) => (bare && n.kind === "scalar" && typeof n.value === "string" && /^[A-Za-z_]\w*$/.test(n.value) ? this.passed(n, n.value, `${n.value}=`) : this.tree(n))) };
     }
     if (node.kind === "object") {
-      const bare = /(?:^|\.)environment$/.test(node.path);
+      const bare = TAKES_NAMES.test(node.path);
       return { ...node, props: node.props.map((p) => ({ ...p, value: bare && p.value.kind === "scalar" && p.value.value === null ? this.passed(p.value, p.key, "") : this.tree(p.value) })) };
     }
     if (typeof node.value !== "string" || !node.value.includes("$")) return node;

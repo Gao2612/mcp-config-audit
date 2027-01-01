@@ -135,6 +135,47 @@ test("compose: a variable that several servers use counts for the one that other
   assert.deepEqual(at(open, {}), ["secret-common:medium a-mcp:2"]);
 });
 
+test("a credential anywhere in a service, a container or a Dockerfile is reported", () => {
+  // Put together here, so that no scanner takes it for a real one.
+  const key = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+  const random = "q7Zt2LmX9vKc4RbN8sWdP3";
+  const found = (files: Record<string, string | object>) => {
+    const r = auditFiles(files);
+    assert.ok(!JSON.stringify(r).includes(key) && !JSON.stringify(r).includes(random));
+    return r.findings.filter((f) => f.check.startsWith("secret-")).map((f) => `${f.check}:${f.severity} ${f.file}:${f.line}`);
+  };
+  const service = (part: string, env?: string) => found({ "compose.yml": `services:\n  notes-mcp:\n    image: acme/notes-mcp:1\n    ${part}\n`, ...(env === undefined ? {} : { ".env": env }) });
+  const here = ["secret-literal:high compose.yml:4"];
+  const parts = [
+    `build: { context: ., args: { GITHUB_TOKEN: ${key} } }`,
+    `build: { context: ., args: ["GITHUB_TOKEN=${key}"] }`,
+    `labels: ["acme.api_key=${random}"]`,
+    `deploy: { labels: { acme.note: ${key} } }`,
+    `logging: { driver: splunk, options: { splunk-token: ${random} } }`,
+    `healthcheck: { test: [CMD, curl, -H, "Authorization: Bearer ${key}", "http://localhost:8000"] }`,
+    `healthcheck: { test: "curl -H 'Authorization: Bearer ${key}' http://localhost:8000" }`
+  ];
+  for (const part of parts) assert.deepEqual(service(part), here, part);
+  // From the .env beside it, also by name alone.
+  for (const part of ['build: { args: { GITHUB_TOKEN: "${GH}" } }', "build: { args: [GH] }", "build: { args: { GH: } }", 'labels: { acme.token: "${GH}" }', 'healthcheck: { test: "curl -H \'X-Key: ${GH}\' http://localhost" }']) {
+    assert.deepEqual(service(part, `GH=${key}\n`), ["secret-literal:high .env:1"], part);
+    assert.deepEqual(service(part, "GH=your-token\n"), [], part);
+  }
+  // Names, versions and defaults of a build, words that only look like names of secrets, and another service.
+  for (const part of ['build: { args: { NODE_VERSION: "22.1.0", GIT_SHA: 9fceb02d0ae598e95dc970b74767f19372d61af8, DB_PASSWORD: changeme, API_KEY: "<key>" } }', "secrets: [api_key, { source: notes_token, target: token }]", 'labels: ["traefik.http.routers.notes.rule=Host(`notes.example.com`)", "acme.token=${TOKEN:-}"]', 'healthcheck: { test: "curl -f http://localhost:8000/health || exit 1" }']) assert.deepEqual(service(part), [], part);
+  assert.deepEqual(found({ "compose.yml": compose({}, { web: { image: "nginx:1", build: { args: { GITHUB_TOKEN: key } } } }) }), []);
+
+  const docker = (lines: string) => found({ Dockerfile: `FROM node:22 AS build\n${lines}\nFROM node:22\nCMD ["npx", "notes-mcp"]\n` });
+  for (const line of [`ARG GITHUB_TOKEN=${key}`, `ENV API_KEY=${random}`, `LABEL acme.token=${key}`, `LABEL acme.token ${key}`, `RUN git clone https://x:${key}@git.example.com/a/b`, `RUN echo "//npm.example.com/:_authToken=${key}" > .npmrc`]) assert.deepEqual(docker(line), ["secret-literal:high Dockerfile:2"], line);
+  assert.deepEqual(docker(`RUN npm ci \\\n  && curl -H "Authorization: Bearer ${key}" https://api.example.com`), ["secret-literal:high Dockerfile:3"]);
+  for (const line of ["ARG GITHUB_TOKEN", "ARG API_KEY=", "ARG DB_PASSWORD=changeme", "ARG NODE_VERSION=22", "RUN git clone https://x:${GITHUB_TOKEN}@git.example.com/a/b", "RUN curl -fsSL https://dl.example.com/f/Zq8Lm2Xv7Rt4Nw9Kb3Yc5Hd6/a.tgz | tar xz", `# ARG GITHUB_TOKEN=${key}`, "LABEL org.opencontainers.image.revision=9fceb02d0ae598e95dc970b74767f19372d61af8"]) assert.deepEqual(docker(line), [], line);
+
+  const pod = (probe: object) => found({ "pod.yaml": `apiVersion: v1\nkind: Pod\nmetadata: { name: notes }\nspec: { containers: [${JSON.stringify({ name: "mcp", image: "a/notes-mcp:1.0.0", ...probe })}] }\n` });
+  const header = (value: string) => ({ livenessProbe: { httpGet: { path: "/health", port: 8000, httpHeaders: [{ name: "Authorization", value }] } } });
+  assert.deepEqual(pod(header(`Bearer ${key}`)), ["secret-literal:high pod.yaml:4"]);
+  assert.deepEqual(pod(header("Bearer <token>")), []);
+});
+
 test("an env file that a server is started with is not left out in silence when it is too large", () => {
   const big = `${"# filler\n".repeat(300_000)}A=1\n`;
   const unread = (files: Record<string, string | object>) => auditFiles(files).unread.map((u) => [u.file, u.reason]);

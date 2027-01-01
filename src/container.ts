@@ -1,3 +1,5 @@
+import { append } from "./append.js";
+import { credentialsInText } from "./credentials.js";
 import { applyShellDefaults, makeSetting } from "./settings.js";
 import type { Arg, Loc, Mount, Publish, Setting } from "./types.js";
 
@@ -174,36 +176,40 @@ export function readPort(spec: string, loc: Loc): Publish | undefined {
 
 export interface DockerfileInfo {
   env: Setting[];
+  /** What is written elsewhere in the file and may be a credential. */
+  aside: Setting[];
   /** The start command, one entry per word. */
   command: Arg[];
   user: string | undefined;
 }
 
 export function readDockerfile(text: string, locAt: (offset: number, path: string) => Loc): DockerfileInfo {
-  const info: DockerfileInfo = { env: [], command: [], user: undefined };
+  const info: DockerfileInfo = { env: [], aside: [], command: [], user: undefined };
   let entrypoint: Arg[] = [];
   let cmd: Arg[] = [];
   const re = /^[ \t]*([A-Za-z]+)[ \t]+((?:[^\n\\]|\\[^\n]|\\\r?\n)*)/gm;
   const src = text.replace(/^[ \t]*#[^\n]*/gm, (c) => " ".repeat(c.length));
+  const named = (body: string, loc: Loc): Setting[] => {
+    const words = splitCommand(body);
+    if (words[0]?.includes("=")) return words.flatMap((w) => (w.indexOf("=") > 0 ? [makeSetting(w.slice(0, w.indexOf("=")), w.slice(w.indexOf("=") + 1), "env", loc)] : []));
+    return words.length >= 2 ? [makeSetting(words[0], words.slice(1).join(" "), "env", loc)] : [];
+  };
   for (const m of src.matchAll(re)) {
     const word = m[1].toUpperCase();
     const loc = locAt(m.index + m[0].search(/\S/), word);
     const body = m[2].replace(/\\\r?\n/g, " ").trim();
     if (word === "FROM") {
-      // Only the last stage ships.
+      // Only the last stage ships. What is written above it can still be read.
+      append(info.aside, info.env);
       info.env = [];
       entrypoint = [];
       cmd = [];
     } else if (word === "ENV") {
-      const words = splitCommand(body);
-      if (words[0]?.includes("=")) {
-        for (const w of words) {
-          const eq = w.indexOf("=");
-          if (eq > 0) info.env.push(makeSetting(w.slice(0, eq), w.slice(eq + 1), "env", loc));
-        }
-      } else if (words.length >= 2) {
-        info.env.push(makeSetting(words[0], words.slice(1).join(" "), "env", loc));
-      }
+      append(info.env, named(body, loc));
+    } else if (word === "ARG") {
+      for (const w of splitCommand(body)) if (w.indexOf("=") > 0) info.aside.push(makeSetting(w.slice(0, w.indexOf("=")), w.slice(w.indexOf("=") + 1), "env", loc));
+    } else if (word === "LABEL") {
+      append(info.aside, named(body, loc));
     } else if (word === "CMD" || word === "ENTRYPOINT") {
       const args = commandWords(body).map((value) => ({ value, loc }));
       if (word === "CMD") cmd = args;
@@ -211,8 +217,10 @@ export function readDockerfile(text: string, locAt: (offset: number, path: strin
         entrypoint = args;
         cmd = [];
       }
-    } else if (word === "USER") {
-      info.user = body;
+    } else {
+      if (word === "USER") info.user = body;
+      const from = m.index + m[0].length - m[2].length;
+      append(info.aside, credentialsInText(word, m[2], (at) => locAt(from + at, word)));
     }
   }
   info.command = [...entrypoint, ...cmd];
