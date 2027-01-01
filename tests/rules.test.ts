@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { auditFiles, checks, described, mcp } from "./helpers.js";
+import { auditFiles, checks, described, inTime, mcp } from "./helpers.js";
 
 test("listen addresses in every spelling", () => {
   for (const args of [["--host", "0.0.0.0"], ["--host=0.0.0.0"], ["--bind", "[::]:8080"], ["--address", ":8080"], ["-h", "0.0.0.0"], ["--listen", "*"], ["--mcp-host", "::"]])
@@ -81,10 +81,10 @@ test("instructions hidden in schemas and parameter names are read", () => {
 test("no input makes a pattern slow", () => {
   const hard = ["ignore ".repeat(20_000), "when a_b ".repeat(20_000), "send ".repeat(20_000), "a".repeat(200_000), " ".repeat(200_000), "\n ".repeat(100_000), "<!--".repeat(40_000), "~/.ssh/".repeat(20_000), "detects 'x' text ".repeat(10_000), "$a_key ".repeat(20_000), "a1".repeat(80_000), "do not tell ".repeat(15_000), '"'.repeat(150_000)];
   for (const text of hard) {
-    const start = Date.now();
-    auditFiles(described(text));
-    auditFiles(mcp({ command: "sh", args: ["-c", text], env: { X_TOKEN: text }, url: `https://x/?${text}` }));
-    assert.ok(Date.now() - start < 3000, `${JSON.stringify(text.slice(0, 20))} took ${Date.now() - start} ms`);
+    inTime(3000, () => {
+      auditFiles(described(text));
+      auditFiles(mcp({ command: "sh", args: ["-c", text], env: { X_TOKEN: text }, url: `https://x/?${text}` }));
+    });
   }
 });
 

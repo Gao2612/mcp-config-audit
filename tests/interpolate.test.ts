@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { formatJson, formatSarif, formatText } from "../src/report.js";
-import { auditFiles, checks } from "./helpers.js";
+import { auditFiles, checks, inTime } from "./helpers.js";
 
 const compose = (service: object, more: object = {}) => ({ services: { "notes-mcp": { image: "acme/notes-mcp:1", ...service }, ...more } });
 const run = (service: object, env: string | undefined, more?: object) => auditFiles({ "compose.yml": compose(service, more), ...(env === undefined ? {} : { ".env": env }) });
@@ -118,13 +118,12 @@ test("compose: variables that lead to thousands of others are followed once each
   const lines = services(1, () => ({ environment: Object.fromEntries(Array.from({ length: 60_000 }, (_, i) => [`A${i}`, "${R}"])) }));
   const many = services(4000, () => ({ environment: ["X=${R}"] }));
   const again = `services:\n  notes-mcp:\n    image: acme/notes-mcp:1\n    environment:\n${Array.from({ length: 40_000 }, (_, i) => `      A: "\${c0_0_${i % 14}_}${i}"\n`).join("")}`;
-  const start = Date.now();
-  for (const compose of [lines, many, again]) assert.equal(auditFiles({ "compose.yml": compose, ".env": tree(() => "") }).findings.length, 0);
-  // Every key is found, and told once.
-  const key = (n: number) => `ghp_${String(n).padStart(4, "0")}${"a1B2c3D4e5".repeat(4).slice(0, 32)}`;
-  assert.equal(auditFiles({ "compose.yml": many, ".env": tree(key) }).findings.length, 14 ** 3);
   // It took minutes, or all the memory there is, when each value kept the names it leads to.
-  assert.ok(Date.now() - start < 15_000, `${Date.now() - start} ms`);
+  inTime(15_000, () => {
+    for (const compose of [lines, many, again]) assert.equal(auditFiles({ "compose.yml": compose, ".env": tree(() => "") }).findings.length, 0);
+    const key = (n: number) => `ghp_${String(n).padStart(4, "0")}${"a1B2c3D4e5".repeat(4).slice(0, 32)}`;
+    assert.equal(auditFiles({ "compose.yml": many, ".env": tree(key) }).findings.length, 14 ** 3);
+  });
 });
 
 test("compose: a variable that several servers use counts for the one that others can reach", () => {
@@ -133,6 +132,47 @@ test("compose: a variable that several servers use counts for the one that other
   assert.deepEqual(at({}, {}), ["secret-common:low a-mcp:2"]);
   assert.deepEqual(at({}, open), ["secret-common:medium b-mcp:2"]);
   assert.deepEqual(at(open, {}), ["secret-common:medium a-mcp:2"]);
+});
+
+test("a credential anywhere in a service, a container or a Dockerfile is reported", () => {
+  // Put together here, so that no scanner takes it for a real one.
+  const key = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
+  const random = "q7Zt2LmX9vKc4RbN8sWdP3";
+  const found = (files: Record<string, string | object>) => {
+    const r = auditFiles(files);
+    assert.ok(!JSON.stringify(r).includes(key) && !JSON.stringify(r).includes(random));
+    return r.findings.filter((f) => f.check.startsWith("secret-")).map((f) => `${f.check}:${f.severity} ${f.file}:${f.line}`);
+  };
+  const service = (part: string, env?: string) => found({ "compose.yml": `services:\n  notes-mcp:\n    image: acme/notes-mcp:1\n    ${part}\n`, ...(env === undefined ? {} : { ".env": env }) });
+  const here = ["secret-literal:high compose.yml:4"];
+  const parts = [
+    `build: { context: ., args: { GITHUB_TOKEN: ${key} } }`,
+    `build: { context: ., args: ["GITHUB_TOKEN=${key}"] }`,
+    `labels: ["acme.api_key=${random}"]`,
+    `deploy: { labels: { acme.note: ${key} } }`,
+    `logging: { driver: splunk, options: { splunk-token: ${random} } }`,
+    `healthcheck: { test: [CMD, curl, -H, "Authorization: Bearer ${key}", "http://localhost:8000"] }`,
+    `healthcheck: { test: "curl -H 'Authorization: Bearer ${key}' http://localhost:8000" }`
+  ];
+  for (const part of parts) assert.deepEqual(service(part), here, part);
+  // From the .env beside it, also by name alone.
+  for (const part of ['build: { args: { GITHUB_TOKEN: "${GH}" } }', "build: { args: [GH] }", "build: { args: { GH: } }", 'labels: { acme.token: "${GH}" }', 'healthcheck: { test: "curl -H \'X-Key: ${GH}\' http://localhost" }']) {
+    assert.deepEqual(service(part, `GH=${key}\n`), ["secret-literal:high .env:1"], part);
+    assert.deepEqual(service(part, "GH=your-token\n"), [], part);
+  }
+  // Names, versions and defaults of a build, words that only look like names of secrets, and another service.
+  for (const part of ['build: { args: { NODE_VERSION: "22.1.0", GIT_SHA: 9fceb02d0ae598e95dc970b74767f19372d61af8, DB_PASSWORD: changeme, API_KEY: "<key>" } }', "secrets: [api_key, { source: notes_token, target: token }]", 'labels: ["traefik.http.routers.notes.rule=Host(`notes.example.com`)", "acme.token=${TOKEN:-}"]', 'healthcheck: { test: "curl -f http://localhost:8000/health || exit 1" }']) assert.deepEqual(service(part), [], part);
+  assert.deepEqual(found({ "compose.yml": compose({}, { web: { image: "nginx:1", build: { args: { GITHUB_TOKEN: key } } } }) }), []);
+
+  const docker = (lines: string) => found({ Dockerfile: `FROM node:22 AS build\n${lines}\nFROM node:22\nCMD ["npx", "notes-mcp"]\n` });
+  for (const line of [`ARG GITHUB_TOKEN=${key}`, `ENV API_KEY=${random}`, `LABEL acme.token=${key}`, `LABEL acme.token ${key}`, `RUN git clone https://x:${key}@git.example.com/a/b`, `RUN echo "//npm.example.com/:_authToken=${key}" > .npmrc`]) assert.deepEqual(docker(line), ["secret-literal:high Dockerfile:2"], line);
+  assert.deepEqual(docker(`RUN npm ci \\\n  && curl -H "Authorization: Bearer ${key}" https://api.example.com`), ["secret-literal:high Dockerfile:3"]);
+  for (const line of ["ARG GITHUB_TOKEN", "ARG API_KEY=", "ARG DB_PASSWORD=changeme", "ARG NODE_VERSION=22", "RUN git clone https://x:${GITHUB_TOKEN}@git.example.com/a/b", "RUN curl -fsSL https://dl.example.com/f/Zq8Lm2Xv7Rt4Nw9Kb3Yc5Hd6/a.tgz | tar xz", `# ARG GITHUB_TOKEN=${key}`, "LABEL org.opencontainers.image.revision=9fceb02d0ae598e95dc970b74767f19372d61af8"]) assert.deepEqual(docker(line), [], line);
+
+  const pod = (probe: object) => found({ "pod.yaml": `apiVersion: v1\nkind: Pod\nmetadata: { name: notes }\nspec: { containers: [${JSON.stringify({ name: "mcp", image: "a/notes-mcp:1.0.0", ...probe })}] }\n` });
+  const header = (value: string) => ({ livenessProbe: { httpGet: { path: "/health", port: 8000, httpHeaders: [{ name: "Authorization", value }] } } });
+  assert.deepEqual(pod(header(`Bearer ${key}`)), ["secret-literal:high pod.yaml:4"]);
+  assert.deepEqual(pod(header("Bearer <token>")), []);
 });
 
 test("an env file that a server is started with is not left out in silence when it is too large", () => {
@@ -150,17 +190,17 @@ test("an env file that a server is started with is not left out in silence when 
 });
 
 test("compose: hostile variables are read in one pass", () => {
-  const start = Date.now();
-  const big = 1_500_000;
-  for (const unit of ["${", "${A:-", "$", "$$", "${A", "${A}", "$A", "}", "${A:-${B}", "${A:?", "{", "${A:-x}"]) {
-    const text = unit.repeat(big / unit.length);
-    auditFiles({ "compose.yml": compose({ ports: ["1:1"], environment: { X: text } }), ".env": "A=/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nB=1\n" });
-  }
-  // Variables that lead back to themselves or multiply.
-  assert.deepEqual(at({ ports: ["${A}:1:1"] }, "A=${B}\nB=${A}\n"), at({ ports: ["${A}:1:1"] }));
-  auditFiles({ "compose.yml": compose({ command: "x ${V60}" }), ".env": `V0=/a\n${Array.from({ length: 60 }, (_, i) => `V${i + 1}=\${V${i}}\${V${i}}`).join("\n")}\n` });
-  auditFiles({ "compose.yml": compose({ environment: Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`K${i}`, `\${V${i}}`])) }), ".env": Array.from({ length: 50_000 }, (_, i) => `V${i}=/${i}`).join("\n") });
-  assert.ok(Date.now() - start < 20_000, `${Date.now() - start} ms`);
+  inTime(20_000, () => {
+    const big = 1_500_000;
+    for (const unit of ["${", "${A:-", "$", "$$", "${A", "${A}", "$A", "}", "${A:-${B}", "${A:?", "{", "${A:-x}"]) {
+      const text = unit.repeat(big / unit.length);
+      auditFiles({ "compose.yml": compose({ ports: ["1:1"], environment: { X: text } }), ".env": "A=/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nB=1\n" });
+    }
+    // Variables that lead back to themselves or multiply.
+    assert.deepEqual(at({ ports: ["${A}:1:1"] }, "A=${B}\nB=${A}\n"), at({ ports: ["${A}:1:1"] }));
+    auditFiles({ "compose.yml": compose({ command: "x ${V60}" }), ".env": `V0=/a\n${Array.from({ length: 60 }, (_, i) => `V${i + 1}=\${V${i}}\${V${i}}`).join("\n")}\n` });
+    auditFiles({ "compose.yml": compose({ environment: Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`K${i}`, `\${V${i}}`])) }), ".env": Array.from({ length: 50_000 }, (_, i) => `V${i}=/${i}`).join("\n") });
+  });
 });
 
 test("compose: a database that anyone can reach is named", () => {

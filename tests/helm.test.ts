@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import zlib from "node:zlib";
-import { auditFiles, checks, tar, type TarEntry, tgz } from "./helpers.js";
+import { auditFiles, checks, inTime, tar, tgz, type TarEntry } from "./helpers.js";
 
 const HELPERS = `{{/* Names */}}
 {{- define "notes.name" -}}
@@ -240,8 +240,7 @@ test("helm: broken and hostile charts end in an answer, not in a crash", () => {
     assert.equal(r.unread[0].file, "chart/templates/x.yaml", t);
   }
   assert.equal(auditFiles(chart({}, { "chart/values.yaml": "a: [" })).summary.grade, "N/A");
-  const start = Date.now();
-  for (const t of [
+  const hostile = [
     '{{ define "a" }}{{ include "a" . }}{{ end }}{{ include "a" . }}',
     '{{ define "a" }}{{ include "a" . }}{{ include "a" . }}{{ end }}{{ include "a" . }}',
     "{{ range until 1000 }}{{ range until 1000 }}{{ range until 1000 }}x{{ end }}{{ end }}{{ end }}",
@@ -251,19 +250,21 @@ test("helm: broken and hostile charts end in an answer, not in a crash", () => {
     '{{ $d := dict }}{{ $_ := set $d "self" $d }}{{ toYaml $d }}',
     '{{ tpl "{{ tpl .Values.t . }}" . }}{{ replace "" "x" "y" }}{{ $s := repeat 1000000 "a" }}{{ replace "a" $s $s }}',
     '{{ regexMatch "^(a+)+$" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!" }}{{ $s := repeat 6000000 "a" }}{{ nindent 200 (replace "a" "\\n" $s) }}'
-  ]) assert.equal(broken(t).summary.grade, "N/A", t);
-  assert.ok(Date.now() - start < 20_000, `${Date.now() - start} ms`);
+  ];
+  inTime(20_000, () => {
+    for (const t of hostile) assert.equal(broken(t).summary.grade, "N/A", t);
+  });
   // A string that is not closed, over a file of nearly the largest size, and a chart full of them.
   const long = (unit: string, size = 1_900_000): string => `{{ ${unit.repeat(size / unit.length)} }}`;
   const strings = ['"a\\', "'a\\", "`a ` `", '"a" ', "$ ", '"a\\\n'];
-  const all = Date.now();
-  for (const unit of strings) {
-    const r = broken(long(unit));
-    assert.equal(r.summary.grade, "N/A", unit);
-  }
-  auditFiles(chart({}, Object.fromEntries(strings.flatMap((unit, i) => [0, 1, 2, 3].map((n) => [`chart/templates/${i}-${n}.yaml`, long(unit)])))));
-  auditFiles(chart({}, Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`chart/templates/s${i}.yaml`, long(strings[i % 3], 60_000)]))));
-  assert.ok(Date.now() - all < 20_000, `${Date.now() - all} ms`);
+  inTime(20_000, () => {
+    for (const unit of strings) {
+      const r = broken(long(unit));
+      assert.equal(r.summary.grade, "N/A", unit);
+    }
+    auditFiles(chart({}, Object.fromEntries(strings.flatMap((unit, i) => [0, 1, 2, 3].map((n) => [`chart/templates/${i}-${n}.yaml`, long(unit)])))));
+    auditFiles(chart({}, Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`chart/templates/s${i}.yaml`, long(strings[i % 3], 60_000)]))));
+  });
   // Nothing outside the chart is read.
   assert.equal(printed('.Files.Get "../secret.txt"', {}, { "secret.txt": "hidden" }), "");
   assert.equal(printed('.Files.Get "note.txt"', {}, { "chart/note.txt": "shown" }), "shown");
@@ -360,15 +361,15 @@ test("helm: a packed chart that cannot be read is named, and there is no score",
 });
 
 test("helm: archives made to grow are read in bounded time", () => {
-  const start = Date.now();
-  const bomb = tgz([{ name: "a-mcp/Chart.yaml", data: "name: a-mcp\nversion: 1.0.0\n" }, { name: "a-mcp/x", data: Buffer.alloc(60 * 1024 * 1024) }]);
-  auditFiles({ ...around(bomb), ...Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`all/charts/a-mcp-${i}.tgz`, bomb])) });
-  // One that holds others that hold others.
-  let nested = bomb;
-  for (let i = 0; i < 8; i++) nested = tgz([{ name: "n-mcp/Chart.yaml", data: "name: n-mcp\nversion: 1.0.0\n" }, ...[0, 1, 2].map((k) => ({ name: `n-mcp/charts/${k}.tgz`, data: nested }))]);
-  auditFiles(around(nested));
-  auditFiles(around(tgz(Array.from({ length: 60_000 }, (_, i) => ({ name: `n-mcp/templates/${i}.yaml`, data: "a" })))));
-  assert.ok(Date.now() - start < 20_000, `${Date.now() - start} ms`);
+  inTime(20_000, () => {
+    const bomb = tgz([{ name: "a-mcp/Chart.yaml", data: "name: a-mcp\nversion: 1.0.0\n" }, { name: "a-mcp/x", data: Buffer.alloc(60 * 1024 * 1024) }]);
+    auditFiles({ ...around(bomb), ...Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`all/charts/a-mcp-${i}.tgz`, bomb])) });
+    // One that holds others that hold others.
+    let nested = bomb;
+    for (let i = 0; i < 8; i++) nested = tgz([{ name: "n-mcp/Chart.yaml", data: "name: n-mcp\nversion: 1.0.0\n" }, ...[0, 1, 2].map((k) => ({ name: `n-mcp/charts/${k}.tgz`, data: nested }))]);
+    auditFiles(around(nested));
+    auditFiles(around(tgz(Array.from({ length: 60_000 }, (_, i) => ({ name: `n-mcp/templates/${i}.yaml`, data: "a" })))));
+  });
 });
 
 /** The packed chart again as a folder, changed. */
@@ -469,9 +470,7 @@ test("helm: charts that take in each other's names many times over end in an ans
   const names = (n: number) => `dependencies:\n${Array.from({ length: n }, (_, i) => `  - name: inner\n    alias: a${i}\n`).join("")}`;
   const tree: Record<string, string> = {};
   for (let depth = 0, dir = "mcp/"; depth < 5; depth++, dir += "charts/inner/") Object.assign(tree, { [`${dir}Chart.yaml`]: `apiVersion: v2\nname: ${depth === 0 ? "all-mcp" : "inner"}\nversion: 1.0.0\n${names(100)}`, [`${dir}templates/x.yaml`]: "kind: X\n" });
-  const start = Date.now();
-  const r = auditFiles(tree);
-  assert.ok(Date.now() - start < 10_000, `${Date.now() - start} ms`);
+  const r = inTime(10_000, () => auditFiles(tree));
   assert.equal(r.summary.grade, "N/A");
   assert.match(r.unread[0].reason, /more often than/);
 });

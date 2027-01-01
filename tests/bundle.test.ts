@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { audit } from "../src/audit.js";
 import { formatJson, formatSarif, formatText } from "../src/report.js";
-import { auditFiles, checks, type Entry, mcp, project, zip } from "./helpers.js";
+import { auditFiles, checks, inTime, mcp, project, zip, type Entry } from "./helpers.js";
 
 const bundle = (config: object) => checks(auditFiles({ "manifest.json": { manifest_version: "0.3", name: "notes", description: "Notes", server: { type: "node", entry_point: "index.js", mcp_config: config } } }));
 const line = (text: string) => {
@@ -143,11 +143,9 @@ test("packed bundles: an env file that cannot be read is not passed over", () =>
 });
 
 test("packed bundles: many or huge env files are read in bounded time", () => {
-  const started = Date.now();
   const bomb = Buffer.alloc(2 * 1024 * 1024 - 1, "A=1\n");
-  const many = auditFiles({ "notes.mcpb": zip([{ name: "manifest.json", data: manifest() }, ...Array.from({ length: 3000 }, (_, i) => ({ name: `d${i}/.env`, data: i < 40 ? bomb : `GITHUB_TOKEN=${KEY}\n` }))]) });
+  const many = inTime(10_000, () => auditFiles({ "notes.mcpb": zip([{ name: "manifest.json", data: manifest() }, ...Array.from({ length: 3000 }, (_, i) => ({ name: `d${i}/.env`, data: i < 40 ? bomb : `GITHUB_TOKEN=${KEY}\n` }))]) }));
   assert.equal(many.summary.grade, "N/A");
-  assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
 });
 
 test("unpacked bundles: the .env is read together with the manifest, as in a packed one", () => {

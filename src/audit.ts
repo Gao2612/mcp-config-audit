@@ -606,8 +606,10 @@ function matters(job: Job, rel: string, size: number, on: Reading): boolean {
   }
   const small = size > MAX_PEEK_BYTES ? undefined : squeeze(name, peek, MAX_BYTES);
   if (small === undefined) return /\.ya?ml$/i.test(name) ? isLargeGoose(peek) : /\.jsonc?$|\.json5$/i.test(name) && isLargeToolsList(peek);
-  // What it would add to is thrown away.
-  return readText(job, rel, small, { ...on, unread: [], refer: () => undefined, manifests: new Manifests(), settings: on.settings.fresh(), filled: new Map(), sources: new Map() }).length > 0;
+  // What it would add to is thrown away. Where not even the rest can be read, its words decided.
+  const problems: SkippedFile[] = [];
+  const servers = readText(job, rel, small, { ...on, unread: problems, refer: () => undefined, manifests: new Manifests(), settings: on.settings.fresh(), filled: new Map(), sources: new Map() });
+  return servers.length > 0 || problems.length > 0;
 }
 
 function readText(job: Job, rel: string, text: string, { single, projects, unread, refer, manifests, charts, settings, filled, sources }: Reading): ServerDecl[] {
@@ -658,7 +660,7 @@ function readText(job: Job, rel: string, text: string, { single, projects, unrea
       for (const ref of composeRefs(r, servers)) refer(file, ref, servers.length > 0 || inProject || /mcp/i.test(text));
       return [...servers, ...(job.compose ? [] : extractServers(parsed.doc, r, name))];
     });
-    return finish(parsed, rel, found, compose || kube ? /mcp/i.test(text) : found.length > 0 || /mcp|smithery/i.test(name), unread);
+    return finish(parsed, rel, found, compose || kube ? /mcp/i.test(text) : found.length > 0 || /mcp|smithery/i.test(name) || isLost(parsed, text), unread);
   }
   if (!single && !hints(JSON_HINT, text) && !MCP_NAME.test(name) && name !== "package.json") return [];
   const parsed = parseJson(rel, text);
@@ -667,7 +669,7 @@ function readText(job: Job, rel: string, text: string, { single, projects, unrea
     ...(name === "package.json" && (single || projects.isMcp(path.dirname(file))) ? extractScripts(parsed.doc, r) : [])
   ]);
   if (name === "manifest.json") settings.bundles.add(path.dirname(file), parsed, found);
-  return finish(parsed, rel, found, found.length > 0 || (single || /mcp|claude_desktop_config/i.test(name)), unread);
+  return finish(parsed, rel, found, found.length > 0 || single || /mcp|claude_desktop_config/i.test(name) || isLost(parsed, text), unread);
 }
 
 function parseShell(file: string, text: string, origin: Origin, inMcpProject: boolean): ParsedDoc {
@@ -976,6 +978,11 @@ class UnpackedBundles {
 }
 
 /** A broken file is reported, and what could be recovered from it is still audited. */
+/** Nothing at all could be read, and the words in it say that there is a server. */
+function isLost(parsed: ParsedDoc, text: string): boolean {
+  return parsed.error !== undefined && parsed.roots.length === 0 && (hints(STRONG_HINT, text) || isLargeGoose(text) || isLargeToolsList(text));
+}
+
 function finish(parsed: ParsedDoc, rel: string, found: ServerDecl[], relevant: boolean, unread: SkippedFile[]): ServerDecl[] {
   if (parsed.error && relevant) unread.push({ file: rel, reason: parsed.error });
   return found;

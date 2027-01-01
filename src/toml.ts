@@ -1,4 +1,5 @@
 import { makeDoc, type Origin, type ParsedDoc, type TNode, type TProp } from "./tree.js";
+import { MAX_DEPTH } from "./yaml.js";
 
 type Obj = Extract<TNode, { kind: "object" }>;
 
@@ -33,6 +34,7 @@ const ESCAPES: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r:
 
 class Reader {
   private i = 0;
+  private depth = 0;
   constructor(
     private readonly text: string,
     private readonly root: Obj
@@ -136,6 +138,7 @@ class Reader {
     const offset = this.i;
     const c = this.text[this.i];
     if (c === '"' || c === "'") return { kind: "scalar", value: this.string(), offset, path };
+    if ((c === "[" || c === "{") && ++this.depth > MAX_DEPTH) throw new RangeError("depth");
     if (c === "[") {
       this.i++;
       const items: TNode[] = [];
@@ -148,6 +151,7 @@ class Reader {
         else if (this.text[this.i] !== "]") this.fail("expected , or ]");
       }
       this.i++;
+      this.depth--;
       return { kind: "array", items, offset, path };
     }
     if (c === "{") {
@@ -162,6 +166,7 @@ class Reader {
         else if (this.text[this.i] !== "}") this.fail("expected , or }");
       }
       this.i++;
+      this.depth--;
       return node;
     }
     const m = /^[^\s,\]}#]+(?: \d{2}:[^\s,\]}#]+)?/.exec(this.text.slice(this.i, this.i + 256));

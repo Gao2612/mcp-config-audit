@@ -1,4 +1,5 @@
 import { isUnconfined, readContainerRun, readDockerfile, readPort, readVolume, splitCommand, unwrapShell } from "./container.js";
+import { credentialsBelow } from "./credentials.js";
 import { openDoors } from "./facts.js";
 import { isSecretName } from "./secrets.js";
 import { applyShellDefaults, makeSetting, normalizeKey, replaced, settingsFromArgs } from "./settings.js";
@@ -51,6 +52,9 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     declaresNoAuth: undefined
   };
 }
+
+/** Parts of a Compose service that are read for more than credentials. */
+const READ_ELSEWHERE: ReadonlySet<string> = new Set(["environment", "env_file", "command", "entrypoint", "extends"]);
 
 export function setAside(s: ServerDecl, kind: ServerKind, settings: Setting[], beside: Setting[], example?: ServerDecl["example"], inUse = false): void {
   if (settings.length > 0) s.aside.push({ kind, example, settings, beside, inUse });
@@ -666,7 +670,7 @@ export function extractCompose(doc: TextDoc, root: TNode, inMcpProject: boolean,
     const s = newServer(p.key, "compose", locAt(doc, p.offset, p.value.path));
     s.container = true;
     append(s.settings, [...env.values()]);
-    setAside(s, "compose", replaced(all, env), all);
+    setAside(s, "compose", [...replaced(all, env), ...stack.flatMap((x) => credentialsBelow(doc, x, READ_ELSEWHERE))], all);
     if (image) s.args.push({ value: image, loc: locOf(doc, last("image") as TNode) });
     applyCommand(s, words);
     s.container = true;
@@ -752,6 +756,7 @@ export function extractDockerfile(doc: TextDoc): ServerDecl {
   const info = readDockerfile(doc.text, (offset, path) => locAt(doc, offset, path));
   const s = newServer("Dockerfile", "dockerfile", info.command[0]?.loc ?? locAt(doc, 0, ""));
   append(s.settings, info.env);
+  setAside(s, "dockerfile", info.aside, info.aside);
   applyCommand(s, info.command);
   s.container = true;
   return s;
