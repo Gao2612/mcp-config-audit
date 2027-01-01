@@ -5,7 +5,7 @@ import test from "node:test";
 import { audit } from "../src/audit.js";
 import { parseToml } from "../src/toml.js";
 import { get, str } from "../src/tree.js";
-import { auditFiles, checks, mcp, project, zip } from "./helpers.js";
+import { auditFiles, checks, inTime, mcp, project, zip } from "./helpers.js";
 
 const open = { command: "x", autoApprove: ["*"] };
 
@@ -182,11 +182,7 @@ test("large files are read in reasonable time", () => {
     "Dockerfile.mcp": `FROM a\nENV ${"A=0.0.0.0 \\\n".repeat(100_000)}`,
     "mcp.json": JSON.stringify({ mcpServers: { s: { command: "sh", args: ["-c", "curl a -o b && ".repeat(100_000)] } } })
   };
-  for (const [name, content] of Object.entries(files)) {
-    const start = Date.now();
-    auditFiles({ [name]: content });
-    assert.ok(Date.now() - start < 15_000, `${name} took ${Date.now() - start} ms`);
-  }
+  for (const [name, content] of Object.entries(files)) inTime(15_000, () => auditFiles({ [name]: content }));
 });
 
 test("UTF-16 in either byte order", () => {

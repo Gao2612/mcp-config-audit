@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { examples } from "../src/docs.js";
 import { commands } from "../src/shell.js";
-import { auditFiles, checks, mcp } from "./helpers.js";
+import { auditFiles, checks, inTime, mcp } from "./helpers.js";
 
 const block = (lang: string, text: string): string => `\`\`\`${lang}\n${text}\n\`\`\`\n`;
 const json = (server: object): string => block("json", JSON.stringify({ mcpServers: { notes: server } }, null, 2));
@@ -78,11 +78,11 @@ test("documentation: examples alone get no grade, and a broken one takes none aw
 
 test("documentation: an unclosed or very long guide is read in reasonable time", () => {
   assert.equal(examples(`\`\`\`json\n{"mcpServers": {}}`).length, 1);
-  const start = Date.now();
-  assert.equal(examples(block("json", '{"mcpServers": {}}').repeat(20_000)).length, 2000);
-  examples(" >".repeat(400_000));
-  examples(`${"`".repeat(400_000)}\n${"~".repeat(400_000)}`);
-  assert.ok(Date.now() - start < 3000);
+  inTime(3000, () => {
+    assert.equal(examples(block("json", '{"mcpServers": {}}').repeat(20_000)).length, 2000);
+    examples(" >".repeat(400_000));
+    examples(`${"`".repeat(400_000)}\n${"~".repeat(400_000)}`);
+  });
 });
 
 const sh = (text: string, lang = "bash") => auditFiles({ "README.md": block(lang, text) });
@@ -200,7 +200,7 @@ test("shell commands are split the way a shell does it", () => {
   assert.deepEqual(split("a 'b c' \"d \\\" e\" f\\ g; h && i|j | k"), [["a", "b c", 'd " e', "f g"], ["h"], ["i|j"], ["k"]]);
   assert.deepEqual(split("a \\\n b # c\n$ d $(e f) <g h> C:\\x"), [["a", "b"], ["d", "$(e f)", "<g h>", "C:\\x"]]);
   assert.deepEqual(split("don't stop\nnext one"), [["next", "one"]]);
-  const start = Date.now();
-  for (const text of ["'", '"\n', "$(", "\\", "<", "a;", "`\n", "claude mcp add '\n"]) commands(text.repeat(100_000));
-  assert.ok(Date.now() - start < 5000, `${Date.now() - start} ms`);
+  inTime(5000, () => {
+    for (const text of ["'", '"\n', "$(", "\\", "<", "a;", "`\n", "claude mcp add '\n"]) commands(text.repeat(100_000));
+  });
 });

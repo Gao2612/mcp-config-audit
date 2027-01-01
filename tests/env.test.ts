@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { isEnvFile, readEnv } from "../src/env.js";
 import { makeDoc } from "../src/tree.js";
-import { auditFiles, checks } from "./helpers.js";
+import { auditFiles, checks, inTime } from "./helpers.js";
 
 const SDK = { "package.json": { name: "notes", dependencies: { "@modelcontextprotocol/sdk": "1.0.0" } } };
 const env = (text: string, name = ".env.example") => auditFiles({ ...SDK, [name]: text });
@@ -123,18 +123,16 @@ test("env files are read the way dotenv does it", () => {
   const read = (text: string) => readEnv(makeDoc(".env", text)).set.map((x) => [x.name, x.value]);
   assert.deepEqual(read("\ufeffA=1\r\n export B = two words # note\nC=\"x # y\"\nD='a\nb'\nE=\nF=a#b\nnot a line\nA=2"), [["B", "two words"], ["C", "x # y"], ["D", "a\nb"], ["E", ""], ["F", "a#b"], ["A", "2"]]);
   assert.deepEqual([".env", ".env.example", ".env.local", "server.env", "env.sample", ".env.vault", ".environment", "env.ts", ".env.d.ts"].map(isEnvFile), [true, true, true, true, true, false, false, false, false]);
-  const start = Date.now();
-  for (const text of ["A='", "A=\"\\", "#A=", "A = ", "\n", " "]) readEnv(makeDoc(".env", text.repeat(300_000)));
-  auditFiles({ ...SDK, ".env": `K=${KEY}`, ".gitignore": `${"*a".repeat(500)}\n`.repeat(2000), [`${"a".repeat(200)}/.env`]: `K=${KEY}` });
-  assert.ok(Date.now() - start < 5000, `${Date.now() - start} ms`);
+  inTime(5000, () => {
+    for (const text of ["A='", "A=\"\\", "#A=", "A = ", "\n", " "]) readEnv(makeDoc(".env", text.repeat(300_000)));
+    auditFiles({ ...SDK, ".env": `K=${KEY}`, ".gitignore": `${"*a".repeat(500)}\n`.repeat(2000), [`${"a".repeat(200)}/.env`]: `K=${KEY}` });
+  });
 });
 
 test("env files: thousands of passwords and connection strings are read in bounded time", () => {
   const passwords = Array.from({ length: 20_000 }, (_, i) => `A${i}_PASSWORD=q7Zt2LmX${i}`);
   const urls = Array.from({ length: 5000 }, (_, i) => `U${i}=postgres://notes:q7Zt2LmX${i}@db.example/x`);
-  const started = Date.now();
-  const r = env([...passwords, ...urls, "LAST=postgres://notes:h4Rk8WvYs@db.example/x"].join("\n"), ".env");
-  assert.ok(Date.now() - started < 8000, `${Date.now() - started} ms`);
+  const r = inTime(8000, () => env([...passwords, ...urls, "LAST=postgres://notes:h4Rk8WvYs@db.example/x"].join("\n"), ".env"));
   // The same password again inside a connection string is one thing to fix.
   assert.equal(r.findings.length, 20_001);
 });

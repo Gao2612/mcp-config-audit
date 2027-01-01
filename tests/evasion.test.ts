@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { auditFiles, checks, mcp } from "./helpers.js";
+import { auditFiles, checks, inTime, mcp } from "./helpers.js";
 
 type Case = [expected: string, files: Record<string, string | object>];
 
@@ -318,8 +318,6 @@ test("a payload far into a long start command is still found and shown", () => {
 });
 
 test("a long chain of Compose services that extend each other is read in good time", () => {
-  const start = Date.now();
-  const r = auditFiles({ "compose.yml": `services:\n${Array.from({ length: 12_000 }, (_, i) => `  mcp${i}: { extends: mcp${i + 1}, ports: ["127.0.0.1:1:1"] }\n`).join("")}` });
+  const r = inTime(15_000, () => auditFiles({ "compose.yml": `services:\n${Array.from({ length: 12_000 }, (_, i) => `  mcp${i}: { extends: mcp${i + 1}, ports: ["127.0.0.1:1:1"] }\n`).join("")}` }));
   assert.equal(r.summary.servers, 12_000);
-  assert.ok(Date.now() - start < 15_000, `${Date.now() - start} ms`);
 });

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { audit } from "../src/audit.js";
-import { auditFiles, checks, project } from "./helpers.js";
+import { auditFiles, checks, inTime, project } from "./helpers.js";
 
 type Json = Record<string, unknown>;
 const pod = (container: Json = {}, spec: Json = {}): Json => ({
@@ -192,9 +192,7 @@ test("kubernetes: templates and broken or huge manifests are handled", () => {
     { ...pod(), metadata: { name: `n${i}` } },
     { ...service({ type: "LoadBalancer" }), metadata: { name: `s${i}` } }
   ]).flat();
-  const start = Date.now();
-  auditFiles({ "all.yaml": yaml(...many) });
-  assert.ok(Date.now() - start < 15_000, `${Date.now() - start} ms`);
+  inTime(15_000, () => auditFiles({ "all.yaml": yaml(...many) }));
 });
 
 test("kubernetes: a manifest that is too large to read is said so when it matters", () => {
