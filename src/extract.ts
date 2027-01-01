@@ -269,29 +269,30 @@ export function splitChain(words: string[]): string[][] {
   return parts.map((p) => (p[0] === "export" ? p.slice(1) : p)).filter((p) => p.length > 0 && !SHELL_STEP.test(p[0]));
 }
 
+/** Nobody nests shells this deep, and each of them reads all that is in it again. */
+const MAX_SHELLS = 10;
+
 /** Takes launcher and container options off the command, and reads settings from both parts. */
-export function applyCommand(s: ServerDecl, words: Arg[]): void {
+export function applyCommand(s: ServerDecl, words: Arg[], depth = 0): void {
+  if (depth > MAX_SHELLS) throw new Error(`a command inside a command, more than ${MAX_SHELLS} deep`);
   if (s.launch.length === 0) s.launch = words;
-  let rest = words;
-  // `env NAME=value program`, `cross-env NAME=value program`, `cmd /c program`
-  while (rest.length > 0) {
-    const w = rest[0].value;
-    if (/^[A-Za-z_]\w*=/.test(w)) {
-      append(s.settings, settingsFromArgs([rest[0]]));
-      rest = rest.slice(1);
-    } else if (/^(?:env|cross-env|exec)$/.test(w)) rest = rest.slice(1);
-    else if (/^cmd(?:\.exe)?$/i.test(w) && /^\/c$/i.test(rest[1]?.value ?? "")) rest = rest.slice(2);
-    else break;
+  // `env NAME=value program`, `cross-env NAME=value program`, `cmd /c program`, `sudo -u name program`
+  let at = 0;
+  while (at < words.length) {
+    const w = words[at].value;
+    if (/^[A-Za-z_]\w*=/.test(w)) append(s.settings, settingsFromArgs([words[at++]]));
+    else if (/^(?:env|cross-env|exec)$/.test(w)) at++;
+    else if (/^cmd(?:\.exe)?$/i.test(w) && /^\/c$/i.test(words[at + 1]?.value ?? "")) at += 2;
+    else if (/^(?:sudo|doas)$/.test(w)) {
+      s.command ??= w;
+      s.elevated ??= words[at].loc;
+      at++;
+      while (at < words.length && words[at].value.startsWith("-")) at += /^-[ug]$/.test(words[at].value) ? 2 : 1;
+    } else break;
   }
+  const rest = words.slice(at);
   if (rest.length === 0) return;
   s.command ??= rest[0].value;
-  if (/^(?:sudo|doas)$/.test(rest[0].value)) {
-    s.elevated ??= rest[0].loc;
-    let i = 1;
-    while (i < rest.length && rest[i].value.startsWith("-")) i += /^-[ug]$/.test(rest[i].value) ? 2 : 1;
-    applyCommand(s, rest.slice(i));
-    return;
-  }
   const program = rest[0].value.replace(/^.*[\\/]/, "").replace(/\.(?:exe|cmd)$/i, "");
   if (/^(?:docker|podman|nerdctl)$/.test(program)) {
     const run = readContainerRun(rest.slice(1));
@@ -310,7 +311,7 @@ export function applyCommand(s: ServerDecl, words: Arg[]): void {
   const inner = unwrapShell(rest.map((a) => a.value));
   if (inner.length !== rest.length || inner[0] !== rest[0].value) {
     const loc = rest[2]?.loc ?? rest[0].loc;
-    for (const part of splitChain(inner)) applyCommand(s, part.map((value) => ({ value, loc })));
+    for (const part of splitChain(inner)) applyCommand(s, part.map((value) => ({ value, loc })), depth + 1);
     return;
   }
   append(s.args, rest.slice(1));
