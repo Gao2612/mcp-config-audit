@@ -1,7 +1,8 @@
 import { append } from "./append.js";
 import { parseTree, printParseErrorCode, type Node as JsonNode, type ParseError } from "jsonc-parser";
-import { isAlias, isMap, isScalar, isSeq, LineCounter, parseAllDocuments, type Document } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, type Document, type Node } from "yaml";
 import type { Loc } from "./types.js";
+import { aliases, MAX_DEPTH, nameOf, readDocuments } from "./yaml.js";
 
 /** One tree for JSON and YAML, so every extractor and rule works on both. */
 export type TNode =
@@ -79,7 +80,7 @@ export function parseJson(file: string, text: string, origin?: Origin): ParsedDo
       errors.length > 0
         ? `not valid JSON at line ${locAt(doc, errors[0].offset, "").line} (${printParseErrorCode(errors[0].error)})`
         : undefined;
-    return { doc, roots: root ? [fromJson(root, "", { n: 0 })] : [], error };
+    return { doc, roots: root ? [fromJson(root, "", { n: 0 }, 0)] : [], error };
   } catch (e) {
     return { doc, roots: [], error: describeFailure(e) };
   }
@@ -93,22 +94,23 @@ function countNode(budget: { n: number }): void {
   if (++budget.n > MAX_NODES) throw new Error("expands to too many values to read");
 }
 
-function fromJson(node: JsonNode, path: string, budget: { n: number }): TNode {
+function fromJson(node: JsonNode, path: string, budget: { n: number }, depth: number): TNode {
   countNode(budget);
+  if (depth > MAX_DEPTH) throw new RangeError("depth");
   if (node.type === "object") {
     const props: TProp[] = [];
     for (const p of node.children ?? []) {
       const [k, v] = p.children ?? [];
       if (!k || !v) continue;
       const key = String(k.value);
-      props.push({ key, offset: k.offset, value: fromJson(v, childPath(path, key), budget) });
+      props.push({ key, offset: k.offset, value: fromJson(v, childPath(path, key), budget, depth + 1) });
     }
     return { kind: "object", props, offset: node.offset, path };
   }
   if (node.type === "array") {
     return {
       kind: "array",
-      items: (node.children ?? []).map((c, i) => fromJson(c, `${path}[${i}]`, budget)),
+      items: (node.children ?? []).map((c, i) => fromJson(c, `${path}[${i}]`, budget, depth + 1)),
       offset: node.offset,
       path
     };
@@ -119,27 +121,33 @@ function fromJson(node: JsonNode, path: string, budget: { n: number }): TNode {
 export function parseYaml(file: string, text: string, origin?: Origin): ParsedDoc {
   const doc = makeDoc(file, text, origin);
   try {
-    const parsed = parseAllDocuments(text, { uniqueKeys: false, lineCounter: new LineCounter(), logLevel: "silent" });
-    const docs = (Array.isArray(parsed) ? parsed : []) as Document.Parsed[];
-    const bad = docs.find((d) => d.errors.length > 0);
+    const docs = readDocuments(text);
+    const bad = docs.find((d) => d.errors.length > 0)?.errors[0];
     const budget = { n: 0 };
-    const roots = docs.filter((d) => d.contents).map((d) => fromYaml(d.contents, "", 0, d, budget, 0));
-    return { doc, roots, error: bad ? `not valid YAML: ${bad.errors[0].message.split("\n")[0]}` : undefined };
+    const roots = docs.filter((d) => d.contents).map((d) => fromYaml(d.contents, "", 0, { doc: d, text }, budget, 0));
+    const at = bad && locAt({ ...doc, origin: undefined }, Math.max(0, bad.pos[0]), "");
+    return { doc, roots, error: bad && at ? `not valid YAML: ${bad.message.split("\n")[0]} at line ${at.line}, column ${at.column}` : undefined };
   } catch (e) {
     return { doc, roots: [], error: describeFailure(e) };
   }
 }
 
-function fromYaml(node: unknown, path: string, fallback: number, doc: Document.Parsed, budget: { n: number }, depth: number): TNode {
+interface Source {
+  doc: Document.Parsed;
+  text: string;
+  aliases?: Map<Node, Node>;
+}
+
+function fromYaml(node: unknown, path: string, fallback: number, doc: Source, budget: { n: number }, depth: number): TNode {
   countNode(budget);
-  if (depth > 200) throw new RangeError("depth");
-  if (isAlias(node)) return fromYaml(node.resolve(doc), path, node.range?.[0] ?? fallback, doc, budget, depth + 1);
+  if (depth > MAX_DEPTH) throw new RangeError("depth");
+  if (isAlias(node)) return fromYaml((doc.aliases ??= aliases(doc.doc)).get(node), path, node.range?.[0] ?? fallback, doc, budget, depth + 1);
   if (isMap(node)) {
     const offset = node.range?.[0] ?? fallback;
     const merged: TProp[] = [];
     const own: TProp[] = [];
     for (const pair of node.items) {
-      const key = isScalar(pair.key) ? String(pair.key.value) : String(pair.key);
+      const key = isScalar(pair.key) ? String(pair.key.value) : nameOf(pair.key, doc.text);
       const at = isScalar(pair.key) ? (pair.key.range?.[0] ?? offset) : offset;
       if (key === "<<") {
         const m = fromYaml(pair.value, path, at, doc, budget, depth + 1);

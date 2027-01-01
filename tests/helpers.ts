@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -117,4 +118,20 @@ export function tar(entries: Record<string, string | Buffer> | TarEntry[]): Buff
 
 export function tgz(entries: Record<string, string | Buffer> | TarEntry[]): Buffer {
   return zlib.gzipSync(tar(entries));
+}
+
+/**
+ * Runs it, and fails when it takes the processor longer than `ms`. That time does not go up while other programs have
+ * their turn, and a run that was slowed down all the same gets two more. What grows out of bounds does so every time.
+ */
+export function inTime<T>(ms: number, work: () => T): T {
+  const took: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const start = process.cpuUsage();
+    const out = work();
+    const { user, system } = process.cpuUsage(start);
+    took.push(Math.round((user + system) / 1000));
+    if (took[i] < ms) return out;
+  }
+  assert.fail(`took ${took.join(", ")} ms, and not ${ms}`);
 }

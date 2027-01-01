@@ -1,6 +1,7 @@
 import { append } from "./append.js";
 import path from "node:path";
-import { parse, stringify } from "yaml";
+import { stringify } from "yaml";
+import { readPlain } from "./yaml.js";
 
 /**
  * Fills in the Go templates of a Helm chart, as `helm template` does with the default values.
@@ -611,7 +612,7 @@ function toJson(v: Value): string {
 function readData(text: Value): Value {
   if (unsure(text)) return UNKNOWN;
   try {
-    return fromPlain(parse(show(text), { maxAliasCount: 100, logLevel: "silent" }));
+    return fromPlain(readPlain(show(text)));
   } catch {
     return UNKNOWN;
   }

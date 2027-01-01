@@ -60,6 +60,7 @@ export function largeManifest(file: string, text: string, most: number): "server
     if (part.length > left) return "server";
     left -= part.length;
     const { doc, roots } = parseYaml(file, part);
+    if (roots.length === 0) return "server";
     if (extractKubernetes(kubeObjects(doc, roots)).length > 0) return "server";
   }
   return around ? "around" : undefined;
