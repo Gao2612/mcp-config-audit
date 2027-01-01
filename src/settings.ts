@@ -1,7 +1,21 @@
 import type { Arg, Loc, Setting } from "./types.js";
 
+/** The same few names come up again and again, in one rule after the other. */
+const keys = new Map<string, string>();
+const MAX_KEYS = 5000;
+
 /** `--allow-origin`, `ALLOW_ORIGIN` and `allowOrigin` all become `allow_origin`. */
 export function normalizeKey(name: string): string {
+  let key = keys.get(name);
+  if (key === undefined) {
+    key = normalize(name);
+    if (keys.size >= MAX_KEYS) keys.clear();
+    if (name.length < 200) keys.set(name, key);
+  }
+  return key;
+}
+
+function normalize(name: string): string {
   return name
     .replace(/^-+/, "")
     .replace(/([a-z\d])([A-Z])/g, "$1_$2")

@@ -36,3 +36,11 @@ test("a command inside a command, over and over, is given up and said so", () =>
   assert.match(r.unread[0]?.reason ?? "", /command inside a command/);
   assert.ok(checks(auditFiles(nested(3) as Record<string, object>)).includes("bind-all:high"));
 });
+
+test("a Dockerfile with very many settings in one instruction is read in time", () => {
+  for (const word of ["ARG", "ENV", "LABEL"]) {
+    const r = inTime(6000, () => auditFiles({ Dockerfile: `FROM node:22\n${word} ${"a=b ".repeat((1.9 * MB) / 4)}MCP_HOST=0.0.0.0 GITHUB_TOKEN=ghp_N7vUkfMDfbqv8akb3uvBib4rHU5rZwHzVkRM\nCMD ["npx","notes-mcp"]\n` }));
+    assert.deepEqual(r.unread, [], word);
+    assert.ok(checks(r).includes("secret-literal:high"), word);
+  }
+});
