@@ -977,12 +977,12 @@ class UnpackedBundles {
   }
 }
 
-/** A broken file is reported, and what could be recovered from it is still audited. */
 /** Nothing at all could be read, and the words in it say that there is a server. */
 function isLost(parsed: ParsedDoc, text: string): boolean {
   return parsed.error !== undefined && parsed.roots.length === 0 && (hints(STRONG_HINT, text) || isLargeGoose(text) || isLargeToolsList(text));
 }
 
+/** A broken file is reported, and what could be recovered from it is still audited. */
 function finish(parsed: ParsedDoc, rel: string, found: ServerDecl[], relevant: boolean, unread: SkippedFile[]): ServerDecl[] {
   if (parsed.error && relevant) unread.push({ file: rel, reason: parsed.error });
   return found;

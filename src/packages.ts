@@ -12,8 +12,9 @@ const IN_FRONT = /^(?:(?:.*\/)?env|cross-env|exec|sudo|nohup|time|then|do|else|!
 
 /** The package or image that a start command fetches without naming one exact version of it. */
 export function unpinnedPackage(launch: Arg[], depth = 0): Arg | undefined {
-  let words = launch;
-  while (words.length > 0 && IN_FRONT.test(words[0].value)) words = words.slice(1);
+  let at = 0;
+  while (at < launch.length && IN_FRONT.test(launch[at].value)) at++;
+  const words = launch.slice(at);
   const values = words.map((a) => a.value);
   // `npx -y server` in one word, as after `cmd /c`.
   const inner = values.length === 1 && /\s/.test(values[0]) ? splitCommand(values[0]) : unwrapShell(values);

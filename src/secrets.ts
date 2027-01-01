@@ -25,6 +25,10 @@ const TOKEN_FORMATS: [string, RegExp][] = [
   ["private key", /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/]
 ];
 
+/** An AWS access key. */
+const SHORTEST_TOKEN = 20;
+const EVERY_TOKEN = TOKEN_FORMATS.map(([, re]) => new RegExp(re.source, `${re.flags}g`));
+
 const SECRET_KEY =
   /(?:^|_)(?:token|secret|password|passwd|pwd|pass|passphrase|pat|api_?key|access_key|secret_access_key|private_key|secret_key|client_secret|auth_key|signing_key|encryption_key|master_key|admin_key|service_key|license_key|account_key|secret_value|token_value|auth|authorization|bearer|cookie|credentials?)$/;
 const NOT_SECRET_KEY = /(?:^|_)(?:public|publishable|anon|max|min|num|next_public)_|(?:^|_)(?:use|has|require|enable|disable|no|skip)_/;
@@ -58,6 +62,7 @@ export function isSecretName(name: string): boolean {
 
 /** The name of a well-known credential format found in the text. */
 export function knownToken(text: string): { label: string; match: string } | undefined {
+  if (text.length < SHORTEST_TOKEN) return undefined;
   for (const [label, re] of TOKEN_FORMATS) {
     const m = re.exec(text);
     if (m && !PLACEHOLDER.test(m[0]) && new Set(m[0]).size >= 10 && !/0123456789|123456789|abcdefgh/i.test(m[0])) return { label, match: m[0] };
@@ -134,8 +139,10 @@ export function mask(value: string): string {
 
 /** Masks every credential in a piece of evidence. Reports get pasted into issues and CI logs. */
 export function redact(text: string): string {
+  // Everything but a token has a name or an address in front.
+  if (text.length < SHORTEST_TOKEN && !/[:=]/.test(text)) return text;
   let out = text;
-  for (const [, re] of TOKEN_FORMATS) out = out.replace(new RegExp(re.source, `${re.flags.replace("g", "")}g`), (m) => mask(m));
+  for (const re of EVERY_TOKEN) out = out.replace(re, (m) => mask(m));
   out = out.replace(/(?<![a-z\d+.-])([a-z][a-z\d+.-]{0,30}:\/\/[^/?#\s:@]*:)([^/?#\s@]+)(@)/gi, "$1****$3");
   out = out.replace(/([?&;]|^|[\s"',])([\w.-]+)=([^&\s"']+)/g, (whole, pre: string, name: string, value: string) =>
     (isSecretName(name) || /^key$/i.test(name)) && value !== "****" && !value.startsWith("****") ? `${pre}${name}=${mask(value)}` : whole
