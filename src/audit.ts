@@ -105,6 +105,7 @@ export function audit(options: AuditOptions): AuditResult {
       sources.get(rel)?.(found);
       sources.delete(rel);
       append(hits, collect(found, filled));
+      for (const reason of new Set(found.flatMap((s) => s.unreadPart ?? []))) unread.push({ file: rel, reason });
     } catch (e) {
       // One file made to break the audit must not hide what is in the others.
       unread.push({ file: rel, reason: `could not be audited: ${e instanceof Error ? e.message.split("\n")[0] : "unknown error"}` });

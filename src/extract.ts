@@ -42,6 +42,7 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     missingEnvFile: undefined,
     envFiles: [],
     dev: false,
+    unreadPart: undefined,
     example: undefined,
     packed: undefined,
     aside: [],
@@ -260,8 +261,15 @@ const MAX_SHELLS = 10;
 
 /** Takes launcher and container options off the command, and reads settings from both parts. */
 export function applyCommand(s: ServerDecl, words: Arg[], depth = 0): void {
-  if (depth > MAX_SHELLS) throw new Error(`a command inside a command, more than ${MAX_SHELLS} deep`);
   if (s.launch.length === 0) s.launch = words;
+  if (depth > MAX_SHELLS) {
+    // What is written there still counts, without knowing which program it is for.
+    s.unreadPart = `a start command has a command inside a command, more than ${MAX_SHELLS} deep`;
+    const all = words.flatMap((w) => (/\s/.test(w.value) ? splitCommand(w.value).map((value) => ({ value, loc: w.loc })) : [w]));
+    s.elevated ??= all.find((w) => /^(?:sudo|doas)$/.test(w.value))?.loc;
+    append(s.settings, settingsFromArgs(all));
+    return;
+  }
   const line = (inner: string[], { loc }: Arg): void => {
     for (const part of splitChain(inner.map((value) => ({ value, loc })))) applyCommand(s, part, depth + 1);
   };
@@ -319,7 +327,11 @@ export function applyCommand(s: ServerDecl, words: Arg[], depth = 0): void {
       return;
     }
   }
-  if (program === "eval") return line(shellWords(rest.slice(1).map((a) => a.value).join(" ")), rest[0]);
+  if (program === "eval") {
+    let first = 1;
+    while (rest[first]?.value === "eval") first++;
+    return line(shellWords(rest.slice(first).map((a) => a.value).join(" ")), rest[0]);
+  }
   const inner = innerCommand(rest.map((a) => a.value));
   // `notes-mcp --shell bash -c "a b" --host 0.0.0.0`: what is around the shell may be for the program in front.
   const own = inner?.at === 0 ? [] : rest;

@@ -171,6 +171,8 @@ export interface ServerDecl {
   packed: { file: string; secretsOnly: boolean } | undefined;
   /** Counted already: the same server, read together with another chart of the same name. */
   again: boolean;
+  /** Why a part of the start command was not taken apart. */
+  unreadPart: string | undefined;
   /** Development or test entry. */
   dev: boolean;
   /** Shown in documentation, `warned` when the words before it say not to do it. */
