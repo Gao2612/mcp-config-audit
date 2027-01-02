@@ -33,11 +33,14 @@ export interface Setting {
   loc: Loc;
   /** From an env file that Git leaves out, which is where a credential belongs. */
   local?: boolean;
+  /** Told to a server that a gateway starts and talks to over stdio, in a container or not. It says nothing about who can reach the gateway. */
+  inner?: "program" | "container";
 }
 
 export interface Arg {
   value: string;
   loc: Loc;
+  inner?: "program";
 }
 
 export interface Endpoint {
@@ -171,6 +174,8 @@ export interface ServerDecl {
   packed: { file: string; secretsOnly: boolean } | undefined;
   /** Counted already: the same server, read together with another chart of the same name. */
   again: boolean;
+  /** Why a part of the start command was not taken apart. */
+  unreadPart: string | undefined;
   /** Development or test entry. */
   dev: boolean;
   /** Shown in documentation, `warned` when the words before it say not to do it. */

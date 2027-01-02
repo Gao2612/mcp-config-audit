@@ -1,5 +1,5 @@
 import type { CheckId } from "./checks.js";
-import { blankSignIn, bridged, changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
+import { blankSignIn, bridged, changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, outer, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
 import { encodedCommand } from "./unwrap.js";
 import { unpinnedPackage } from "./packages.js";
 import { isPublicPassword, isPublicUrl } from "./demo.js";
@@ -83,7 +83,7 @@ function credentialsAside(s: ServerDecl, { kind, example, settings, beside, inUs
 function authentication(s: ServerDecl, add: Add): void {
   const reach = exposure(s);
   const own = ownWords(s);
-  const off = s.settings.filter((x) => authSwitch(x, own) === "off");
+  const off = outer(s).filter((x) => authSwitch(x, own) === "off");
   const strong = s.tools.some((t) => runsFreeText(t)) || s.isolationOff.length > 0 || s.mounts.some(isDockerSocket);
   for (const x of off) {
     // The inspector proxy starts processes, and a web page can reach it on localhost.
@@ -277,7 +277,7 @@ function folders(s: ServerDecl, add: Add): void {
   // Paths after a container's image name are inside the container.
   if (s.container) return;
   for (const x of s.settings) {
-    if (x.origin === "header" || x.value === undefined || !PATH_KEY.test(x.key)) continue;
+    if (x.inner === "container" || x.origin === "header" || x.value === undefined || !PATH_KEY.test(x.key)) continue;
     // `--config-dir /etc/acme-mcp` is where its own settings are.
     const own = /(?:^|_)conf(?:ig)?_/.test(x.key);
     for (const part of pathList(x.value)) if (!own || pathKind(part) !== "sensitive" || !/^\/etc\/[^/]*mcp[^/]*(?:\/|$)/.test(resolvePath(part))) judge(part, false, x.loc, `${x.name} ${part}`);

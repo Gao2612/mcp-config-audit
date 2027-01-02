@@ -242,3 +242,40 @@ test("compose: a database that anyone can reach is named", () => {
   const r = run(near, "P=0.0.0.0\n", { cache: { image: "redis:7", ports: ["${P:-127.0.0.1}:6379:6379"] } });
   assert.deepEqual(r.findings.filter((f) => f.check === "store-open").map((f) => [f.server, f.evidence]), [["notes-mcp", "cache (redis) on port 0.0.0.0:6379:6379 (P set in .env)"]]);
 });
+
+test("compose: an include can name the env files and the folder that its variables come from", () => {
+  const service = "services:\n  notes-mcp:\n    image: acme/notes-mcp:1.0.0\n    ports: ['${BIND:-127.0.0.1}:8000:8000']\n";
+  const at = (include: string, files: Record<string, string>) => auditFiles({ "compose.yml": `include:\n  - path: sub/compose.yml\n${include}`, "sub/compose.yml": service, ...files });
+  const open = ["no-auth-exposed:high", "publish-all:medium"];
+  const near = ["no-auth-network:low"];
+  const ALL = "BIND=0.0.0.0\n";
+  const HERE = "BIND=127.0.0.1\n";
+  for (const [include, files, expected] of [
+    ["    env_file: sub/x.env\n", { "sub/x.env": ALL }, open],
+    // It stands in for the .env beside the file, whatever that says.
+    ["    env_file: sub/x.env\n", { "sub/x.env": ALL, "sub/.env": HERE }, open],
+    ["    env_file: sub/x.env\n", { "sub/x.env": HERE, "sub/.env": ALL }, near],
+    ["    env_file: [sub/x.env, sub/y.env]\n", { "sub/x.env": HERE, "sub/y.env": ALL }, open],
+    ["    env_file: [sub/x.env, sub/y.env]\n", { "sub/x.env": ALL, "sub/y.env": HERE }, near],
+    // The project that includes has the last word.
+    ["    env_file: sub/x.env\n", { "sub/x.env": ALL, ".env": HERE }, near],
+    ["    env_file: sub/x.env\n", { "sub/x.env": HERE, ".env": ALL }, open],
+    ["    project_directory: other\n", { "other/.env": ALL, "sub/.env": HERE }, open],
+    ["    project_directory: other\n", { "other/.env": HERE, "sub/.env": ALL }, near],
+    ["    env_file: []\n", { "sub/.env": ALL }, near]
+  ] as [string, Record<string, string>, string[]][]) {
+    const r = at(include, files);
+    assert.deepEqual([checks(r).filter((c) => !c.startsWith("bind-all")), r.unread], [expected, []], include + JSON.stringify(files));
+  }
+});
+
+test("compose: an env file of an include that is not here, or too large, is no guess", () => {
+  const service = "services:\n  notes-mcp:\n    image: acme/notes-mcp:1.0.0\n    ports: ['${BIND:-127.0.0.1}:8000:8000']\n";
+  const at = (name: string, files: Record<string, string>) => auditFiles({ "compose.yml": `include:\n  - path: sub/compose.yml\n    env_file: "${name}"\n`, "sub/compose.yml": service, ...files });
+  for (const name of ["sub/gone.env", "../../out.env", "${WHERE}/x.env"]) {
+    const r = at(name, { "sub/.env": "BIND=0.0.0.0\n" });
+    assert.deepEqual([checks(r), r.unread], [["no-auth-network:low"], []], name);
+  }
+  const large = at("sub/x.env", { "sub/x.env": `BIND=0.0.0.0\n${"#".repeat(6_000_000)}\n` });
+  assert.deepEqual([large.unread.map((u) => u.file), large.summary.score], [["sub/x.env"], null]);
+});

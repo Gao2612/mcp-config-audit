@@ -1,5 +1,6 @@
 import { isSecretName } from "./secrets.js";
 import { addressScope, asBool, listenSettings, makeSetting, networkTransport, positionals, stdioTransport, toggle, type AddressScope } from "./settings.js";
+import { heldName } from "./unwrap.js";
 import type { Loc, ServerDecl, Setting, ToolDecl } from "./types.js";
 
 /** Words that may stand next to `auth` when a setting is about this server's own check. */
@@ -33,7 +34,7 @@ export function authSwitch(s: Setting, own: Set<string> = NO_WORDS): "on" | "off
 }
 
 /** A credential callers have to present, as opposed to one the server uses elsewhere. */
-const INBOUND = /^(?:(?:mcp|fastmcp|server|http|sse|proxy|gateway|access|admin|inbound|client|app|my|the)_)*(?:auth_token|auth_key|auth_secret|bearer_token|bearer|token|api_?key|api_?keys|api_?token|password|secret|shared_secret|auth_password|basic_auth|access_token|access_key|secret_key|jwt_secret|jwt_signing_key|auth_tokens?)$/;
+const INBOUND = /^(?:(?:mcp|fastmcp|server|http|sse|proxy|gateway|access|admin|inbound|client|app|my|the)_)*(?:auth_token|auth_key|auth_secret|bearer_token|bearer|token|api_?key|api_?keys|api_?token|password|secret|shared_secret|auth_password|basic_auth|access_token|access_key|secret_key|api_key_file|jwt_secret|jwt_signing_key|auth_tokens?)$/;
 const SIGN_IN =
   /^supergateway_api_key$|(?:^|_)(?:oauth|oidc|jwks|jwt|introspection|auth0|authkit|workos|keycloak|clerk|cognito)(?:_|$)|(?:^|_)(?:session|cookie|better_auth|next_?auth)_secret$|(?:^|_)(?:auth_(?:issuer|domain|audience|provider)|issuer_(?:url|issuer|server|domain|audience|provider))s?$|^(?:issuer|allowed_(?:users|emails|tokens|api_keys))$/;
 /** A token that somebody else gave out, held to be shown to them: `GITHUB_OAUTH_TOKEN`, `PINATA_JWT`. */
@@ -79,7 +80,7 @@ function doorNames(s: ServerDecl): Set<string> {
   for (const w of own) if (ELSEWHERE.test(w) && !first.has(w)) own.delete(w);
   for (const w of [...own]) if (/^\w+mcp$/.test(w)) own.add(w.slice(0, -3));
   const opens = listens(s).filter((l) => l.scope === "any").map((l) => l.setting);
-  for (const x of [...opens, ...s.settings.filter((y) => /_transport$/.test(y.key) && /^(?:http|sse|streamable[-_]?http)$/i.test(y.value ?? ""))]) {
+  for (const x of [...opens, ...outer(s).filter((y) => /_transport$/.test(y.key) && /^(?:http|sse|streamable[-_]?http)$/i.test(y.value ?? ""))]) {
     if (x.origin === "env") for (const w of x.key.split("_").slice(0, 1)) if (!ELSEWHERE.test(w)) own.add(w);
   }
   return own;
@@ -92,7 +93,7 @@ function isGenerated(x: Setting): boolean {
 
 export function inboundAuth(s: ServerDecl): Setting | undefined {
   const own = signIn(s);
-  return s.settings.find((x) => {
+  return outer(s).find((x) => {
     if (authSwitch(x) === "off") return false;
     if (authSwitch(x) === "on" || isGenerated(x)) return true;
     if (x.value !== undefined && /^(?:false|none|off|disabled|0)?$/i.test(x.value.trim())) return false;
@@ -103,7 +104,7 @@ export function inboundAuth(s: ServerDecl): Setting | undefined {
 /** A sign-in that the env file has a line for, and leaves empty or commented out. */
 export function blankSignIn(s: ServerDecl): Setting | undefined {
   const own = signIn(s);
-  return [...s.settings.filter((x) => x.origin === "env" && x.value?.trim() === ""), ...s.shown].find((x) => isSecretName(x.name) && own(x));
+  return [...outer(s).filter((x) => x.origin === "env" && x.value?.trim() === ""), ...s.shown].find((x) => isSecretName(x.name) && own(x));
 }
 
 /** Credentials the server uses towards other services. Whoever can call its tools borrows them. */
@@ -124,13 +125,34 @@ export interface Exposure {
   source: { loc: Loc; text: string } | undefined;
 }
 
+/** What the program that others may reach is told itself. */
+export function outer(s: ServerDecl): Setting[] {
+  return s.settings.some((x) => x.inner) ? s.settings.filter((x) => !x.inner) : s.settings;
+}
+
+/** For a gateway, `--stdio` is the server that it opens to the network. */
+function isGatewayLine(s: ServerDecl, x: Setting): boolean {
+  return x.name === "--stdio" && x.value !== undefined && [s.command ?? "", ...s.args.slice(0, 20).map((a) => a.value)].some((w) => w.length < 200 && heldName(w) === "supergateway");
+}
+
+/** `supergateway --stdio "server"` takes connections from everywhere unless `--host` says otherwise. */
+function openGateway(s: ServerDecl): Setting | undefined {
+  const line = s.settings.find((x) => isGatewayLine(s, x));
+  const own = outer(s);
+  if (!line || own.some((x) => (x.key === "host" && x.origin === "arg") || (x.key === "output_transport" && x.value === "stdio"))) return undefined;
+  return makeSetting("supergateway with no --host", undefined, "arg", line.loc);
+}
+
 export function listens(s: ServerDecl): { setting: Setting; scope: AddressScope }[] {
-  if (stdioTransport(s.settings)) return [];
+  const gateway = openGateway(s);
+  if (gateway) return [{ setting: gateway, scope: "any" }];
+  const settings = outer(s).filter((x) => !isGatewayLine(s, x));
+  if (stdioTransport(settings)) return [];
   // An address and port on their own can only be where to listen.
-  const bare = positionals(s.args)
+  const bare = positionals(s.args.filter((a) => !a.inner))
     .filter((a) => /^(?:0\.0\.0\.0|\[::\]|\*):\d+$/.test(a.value))
     .map((a) => ({ setting: makeSetting("address", a.value, "arg", a.loc), scope: "any" as const }));
-  return [...listenSettings(s.settings), ...bare];
+  return [...listenSettings(settings), ...bare];
 }
 
 export function openPublishes(s: ServerDecl): ServerDecl["publishes"] {
@@ -162,9 +184,9 @@ export function exposure(s: ServerDecl): Exposure {
   // A socket or pipe on this machine is not a network port, even with an HTTP transport over it.
   const local = found.find((l) => l.scope === "local");
   // A port or a network address beside it is where it listens; the socket is then something else, or not the only way in.
-  const beside = found.some((l) => l.scope === "other") || s.settings.some((x) => /^(?:(?:mcp|fastmcp|server|http|sse|web|app|listen)_)*port$/.test(x.key) && /^\d+$/.test(x.value?.trim() ?? ""));
+  const beside = found.some((l) => l.scope === "other") || outer(s).some((x) => /^(?:(?:mcp|fastmcp|server|http|sse|web|app|listen)_)*port$/.test(x.key) && /^\d+$/.test(x.value?.trim() ?? ""));
   if (local && !beside) return { scope: "local", source: { loc: local.setting.loc, text: describe(local.setting) } };
-  const transport = networkTransport(s.settings);
+  const transport = networkTransport(outer(s));
   // `mcp-proxy --transport http https://…` names the way to the remote server.
   if (transport && bridged(s).length === 0) return { scope: "unknown", source: { loc: transport.loc, text: describe(transport) } };
   return { scope: "none", source: undefined };

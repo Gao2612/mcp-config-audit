@@ -2,8 +2,8 @@ import { isUnconfined, readContainerRun, readDockerfile, readPort, readVolume } 
 import { credentialsBelow } from "./credentials.js";
 import { openDoors } from "./facts.js";
 import { isSecretName } from "./secrets.js";
-import { applyShellDefaults, makeSetting, normalizeKey, replaced, settingsFromArgs } from "./settings.js";
-import { cmdLine, innerCommand, pastCmd, pastStarter, programName, shellWords, splitChain, splitCommand } from "./unwrap.js";
+import { applyShellDefaults, listenSettings, makeSetting, normalizeKey, replaced, settingsFromArgs, stdioTransport } from "./settings.js";
+import { cmdLine, heldLines, innerCommand, pastCmd, pastStarter, programName, shellWords, splitChain, splitCommand, substitutions } from "./unwrap.js";
 import { append } from "./append.js";
 import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, type TProp } from "./tree.js";
 import type { Arg, Loc, ModelText, Publish, ServerDecl, ServerKind, Setting, ToolDecl, ToolParam } from "./types.js";
@@ -42,6 +42,7 @@ export function newServer(name: string, kind: ServerKind, loc: Loc): ServerDecl 
     missingEnvFile: undefined,
     envFiles: [],
     dev: false,
+    unreadPart: undefined,
     example: undefined,
     packed: undefined,
     aside: [],
@@ -260,10 +261,18 @@ const MAX_SHELLS = 10;
 
 /** Takes launcher and container options off the command, and reads settings from both parts. */
 export function applyCommand(s: ServerDecl, words: Arg[], depth = 0): void {
-  if (depth > MAX_SHELLS) throw new Error(`a command inside a command, more than ${MAX_SHELLS} deep`);
   if (s.launch.length === 0) s.launch = words;
-  const line = (inner: string[], { loc }: Arg): void => {
-    for (const part of splitChain(inner.map((value) => ({ value, loc })))) applyCommand(s, part, depth + 1);
+  if (depth > MAX_SHELLS) {
+    // What is written there still counts, without knowing which program it is for.
+    s.unreadPart = `a start command has a command inside a command, more than ${MAX_SHELLS} deep`;
+    const all = words.flatMap((w) => (/\s/.test(w.value) ? splitCommand(w.value).map((value) => ({ value, loc: w.loc })) : [w]));
+    s.elevated ??= all.find((w) => /^(?:sudo|doas)$/.test(w.value))?.loc;
+    append(s.settings, settingsFromArgs(all));
+    return;
+  }
+  const line = (inner: string[], { loc }: Arg, also: string[] = []): void => {
+    applyChain(s, splitChain(inner.map((value) => ({ value, loc }))), depth + 1);
+    for (const text of also) applyAside(s, text, loc, depth + 1);
   };
   // `env NAME=value program`, `tini -- program`, `cmd /c program`, `sudo -u name program`
   let at = 0;
@@ -315,17 +324,84 @@ export function applyCommand(s: ServerDecl, words: Arg[], depth = 0): void {
       append(s.args, (run.image ? [{ value: run.image, loc: rest[0].loc }] : []), run.rest);
       const started = run.entrypoint ? [run.entrypoint, ...run.rest] : run.rest;
       const inner = innerCommand(started.map((a) => a.value));
-      if (inner) line(inner.words, started[inner.line]);
+      if (inner) line(inner.words, started[inner.line], inner.also);
       return;
     }
   }
-  if (program === "eval") return line(shellWords(rest.slice(1).map((a) => a.value).join(" ")), rest[0]);
+  if (program === "eval") {
+    let first = 1;
+    while (rest[first]?.value === "eval") first++;
+    return line(shellWords(rest.slice(first).map((a) => a.value).join(" ")), rest[0]);
+  }
   const inner = innerCommand(rest.map((a) => a.value));
   // `notes-mcp --shell bash -c "a b" --host 0.0.0.0`: what is around the shell may be for the program in front.
   const own = inner?.at === 0 ? [] : rest;
   append(s.args, own.slice(1));
-  append(s.settings, settingsFromArgs(own[0]?.value.startsWith("-") ? own : own.slice(1)));
-  if (inner) line(inner.words, rest[inner.line]);
+  const held = inner ? undefined : heldLines(rest);
+  const lines = new Set(held?.lines.map((w) => w.value));
+  append(s.settings, settingsFromArgs(own[0]?.value.startsWith("-") ? own : own.slice(1)).map((x) => (/^(?:--stdio|-x|--exec)$/.test(x.name) && lines.has(x.value ?? "") ? { ...x, value: "" } : x)));
+  if (inner) line(inner.words, rest[inner.line], inner.also);
+  if (!held || held.lines.length === 0) return;
+  const parts = held.lines.flatMap(({ value, loc }) => splitChain(shellWords(value).map((v) => ({ value: v, loc }))));
+  if (held.gateway) applyBehind(s, parts, held.lines[0].loc, depth + 1);
+  else applyChain(s, parts, depth + 1);
+}
+
+/** `a --stdio & b --host 0.0.0.0` starts two programs. That one of them keeps to stdio says nothing about the other. */
+export function applyChain(s: ServerDecl, parts: Arg[][], depth = 0): void {
+  const before = s.settings.length;
+  const quiet = new Set<Setting>();
+  let open = false;
+  for (const part of parts) {
+    const from = s.settings.length;
+    applyCommand(s, part, depth);
+    if (parts.length < 2) return;
+    const own = s.settings.slice(from);
+    if (stdioTransport(own)) own.forEach((x) => quiet.add(x));
+    else open ||= listenSettings(own).some((l) => l.scope === "any");
+  }
+  if (!open || quiet.size === 0) return;
+  const kept = s.settings.slice(before).filter((x) => !quiet.has(x) || !(stdioTransport([x]) || listenSettings([x]).length > 0));
+  s.settings.length = before;
+  append(s.settings, kept);
+}
+
+/** A server that only its gateway talks to. What it is told is still written there, and it can still do what it can do. */
+function applyBehind(s: ServerDecl, parts: Arg[][], loc: Loc, depth: number): void {
+  const own = newServer(s.name, s.kind, loc);
+  own.launch = s.launch;
+  applyChain(own, parts, depth);
+  const inner = own.container ? "container" : "program";
+  append(s.settings, own.settings.map((x) => ({ ...x, inner: x.inner ?? inner })));
+  if (!own.container) append(s.args, own.args.map((x) => ({ ...x, inner: "program" as const })));
+  append(s.mounts, own.mounts);
+  append(s.publishes, own.publishes);
+  append(s.isolationOff, own.isolationOff);
+  append(s.envFiles, own.envFiles);
+  s.hostNetwork ??= own.hostNetwork;
+  s.elevated ??= own.elevated;
+  s.unreadPart ??= own.unreadPart;
+}
+
+/** The lines that were read already, by start command. One in quotes in a shell in a shell is met on every level. */
+const metAside = new WeakMap<Arg[], Set<string>>();
+
+/** What `$( … )` runs is no server as a rule, so only what it is told counts, and not what it works on. */
+export function applyAside(s: ServerDecl, text: string, loc: Loc, depth = 0): void {
+  const met = metAside.get(s.launch) ?? new Set();
+  metAside.set(s.launch, met);
+  if (met.has(text)) return;
+  met.add(text);
+  const own = newServer(s.name, s.kind, loc);
+  own.launch = s.launch;
+  applyChain(own, splitChain(shellWords(text).map((value) => ({ value, loc }))), depth);
+  if (depth <= MAX_SHELLS) for (const inner of substitutions(text)) applyAside(own, inner, loc, depth + 1);
+  append(s.settings, own.settings);
+  append(s.mounts, own.mounts);
+  append(s.publishes, own.publishes);
+  append(s.isolationOff, own.isolationOff);
+  s.elevated ??= own.elevated;
+  s.unreadPart ??= own.unreadPart;
 }
 
 /** `UVICORN_ARGS="--host 0.0.0.0"` is a command line inside a variable, and `node --env-file=.env` reads more of them. */
@@ -624,6 +700,10 @@ export interface ComposeRef {
   file: string;
   /** The service taken from it, or the whole file when unset. */
   service?: string;
+  /** Where its own .env is, unless that is beside it. */
+  folder?: string | undefined;
+  /** Read in place of that .env, a later one before an earlier one. */
+  envFiles?: string[] | undefined;
 }
 
 function extended(p: TProp): ComposeRef | undefined {
@@ -632,17 +712,24 @@ function extended(p: TProp): ComposeRef | undefined {
   return service === undefined ? undefined : { file: str(get(node, "file")) ?? "", service };
 }
 
+/** One text or a list of them. */
+function texts(node: TNode | undefined): string[] {
+  return (node?.kind === "array" ? node.items : [node]).flatMap((n) => str(n) || []);
+}
+
 export function composeRefs(root: TNode, servers: ServerDecl[]): ComposeRef[] {
   const include = get(root, "include");
-  const files = (include?.kind === "array" ? include.items : include ? [include] : []).flatMap((x) => {
+  const files = (include?.kind === "array" ? include.items : include ? [include] : []).flatMap((x): ComposeRef[] => {
     const at = x.kind === "object" ? get(x, "path") : x;
-    return (at?.kind === "array" ? at.items : [at]).map(str);
+    const env = get(x, "env_file");
+    const more = { folder: str(get(x, "project_directory")), envFiles: env && texts(env) };
+    return texts(at).map((file) => ({ file, ...more }));
   });
   const names = new Set(servers.map((s) => s.name));
   const services = props(get(root, "services"));
   const byName = new Map(services.map((p) => [p.key, p]));
   const bases = services.filter((p) => names.has(p.key)).flatMap((p) => layers(byName, p)).map((x) => extended({ key: "", offset: 0, value: x }));
-  return [...files.flatMap((file) => (file ? [{ file }] : [])), ...bases.flatMap((x) => (x?.file ? [x] : []))];
+  return [...files, ...bases.flatMap((x) => (x?.file ? [x] : []))];
 }
 
 /** A service and the ones it extends in the same file, the base first. */
@@ -770,7 +857,8 @@ export function extractDockerfile(doc: TextDoc): ServerDecl {
   setAside(s, "dockerfile", info.aside, info.aside);
   // `CMD cd /srv && exec server` starts two programs.
   s.launch = info.command;
-  for (const part of splitChain(info.command)) applyCommand(s, part);
+  applyChain(s, splitChain(info.command));
+  for (const { value, loc } of info.also) applyAside(s, value, loc);
   s.container = true;
   return s;
 }
@@ -786,6 +874,7 @@ export function extractScripts(doc: TextDoc, root: TNode): ServerDecl[] {
       if (words.length === 0) continue;
       const s = newServer(`npm run ${p.key}`, "package-script", loc);
       applyCommand(s, words);
+      for (const text of substitutions(part)) applyAside(s, text, loc);
       s.dev = /dev|test|inspect|debug|watch|e2e|example|local|preview|demo|bench/i.test(p.key);
       if (s.settings.length > 0 || s.container) out.push(s);
     }

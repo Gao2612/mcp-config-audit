@@ -71,16 +71,30 @@ export function audit(options: AuditOptions): AuditResult {
   const hits: Finding[] = [];
   const projects = new ProjectIndex(base);
   const envFiles = files.filter((file) => isEnvFile(path.basename(file)));
-  const queue: Job[] = files.filter((file) => !isEnvFile(path.basename(file))).map((file) => ({ file }));
+  const depth = (file: string): number => file.split(path.sep).length;
+  // A Compose file says how the ones further down are read.
+  const queue: Job[] = files
+    .filter((file) => !isEnvFile(path.basename(file)))
+    .map((file) => ({ file, rank: isComposeFile(path.basename(file)) ? depth(file) : Infinity }))
+    .sort((a, b) => (a.rank === b.rank ? 0 : a.rank - b.rank))
+    .map(({ file }) => ({ file }));
   // A file that is taken in is a Compose file whatever it is called.
   const queued = new Set(files.filter((file) => isComposeFile(path.basename(file))));
   /** The folder of the Compose file that took it in, whose .env counts first. */
   const started = new Map<string, string>();
+  /** The env files that stand in for the .env beside a file that is taken in. */
+  const given = new Map<string, string[]>();
   const refer: Refer = (from, ref, matters) => {
     const file = path.resolve(path.dirname(from), ref.file);
     const key = ref.service === undefined ? file : `${file}#${ref.service}`;
     const project = started.get(from) ?? path.dirname(from);
-    if (!started.has(file)) started.set(file, project);
+    if (!started.has(file)) {
+      started.set(file, project);
+      const here = path.dirname(from);
+      // One that is not here is like a .env that is not here.
+      if (ref.envFiles) given.set(file, [...ref.envFiles].reverse().map((f) => path.resolve(here, f)));
+      else if (ref.folder !== undefined) given.set(file, [path.join(path.resolve(here, ref.folder), ".env")]);
+    }
     if (queued.has(key) || excluded(toRelative(base, file), options.exclude ?? [])) return;
     queued.add(key);
     const problem = /[$:]/.test(ref.file) ? "was not looked up" : outside(base, file) ?? (isFile(file) ? undefined : "is not here");
@@ -105,6 +119,7 @@ export function audit(options: AuditOptions): AuditResult {
       sources.get(rel)?.(found);
       sources.delete(rel);
       append(hits, collect(found, filled));
+      for (const reason of new Set(found.flatMap((s) => s.unreadPart ?? []))) unread.push({ file: rel, reason });
     } catch (e) {
       // One file made to break the audit must not hide what is in the others.
       unread.push({ file: rel, reason: `could not be audited: ${e instanceof Error ? e.message.split("\n")[0] : "unknown error"}` });
@@ -118,7 +133,7 @@ export function audit(options: AuditOptions): AuditResult {
     }
   };
   const on: Reading = { single, projects, unread, refer, manifests, charts, settings, filled, sources };
-  for (const job of queue) take(job.file, (rel) => readFile({ ...job, project: started.get(job.file) }, rel, on));
+  for (const job of queue) take(job.file, (rel) => readFile({ ...job, project: started.get(job.file), env: given.get(job.file) }, rel, on));
   // A bundle can lie in another one.
   const looked = new Set<string>();
   const walked = new Set(envFiles);
@@ -268,8 +283,9 @@ interface Job {
   compose?: boolean;
   /** Only the service another file extends. */
   service?: string | undefined;
-  /** The folder of the Compose file that took it in. */
+  /** The folder of the Compose file that took it in, and what that one says of the variables in it. */
   project?: string | undefined;
+  env?: string[] | undefined;
 }
 /** Variables that were filled in, by file and by the path of the value. */
 type Filled = Map<string, Map<string, Set<string>>>;
@@ -634,14 +650,15 @@ function readText(job: Job, rel: string, text: string, { single, projects, unrea
     if (!compose && !kube && !SMITHERY.test(name) && !hints(YAML_HINT, text)) return [];
     const parsed = parseYaml(rel, text);
     if (compose) {
-      const folders = [...(job.project === undefined ? [] : [job.project]), path.dirname(file)];
-      const known = settings.project(folders);
+      const own = job.env ?? [path.join(path.dirname(file), ".env")];
+      const envFiles = [...(job.project === undefined ? [] : [path.join(job.project, ".env")]), ...own];
+      const known = settings.project(envFiles);
       const fill = new Interpolation((name) => {
         const from = known(name);
         return from && (from.setting.value ?? "");
       });
       sources.set(rel, (servers) => {
-        if (servers.length > 0) settings.need(folders);
+        if (servers.length > 0) settings.need(envFiles);
         fromProject(servers, rel, fill, known, settings.told);
       });
       parsed.roots = parsed.roots.map((r) => fill.tree(r));
@@ -789,21 +806,18 @@ class EnvIndex {
     return excluded(rel, this.exclude);
   }
 
-  private beside(folders: string[]): string[] {
-    return [...new Set(folders)].flatMap((dir) => {
-      const file = path.join(dir, ".env");
-      return isFile(file) && !outside(this.base, file) && !excluded(toRelative(this.base, file), this.exclude) ? [file] : [];
-    });
+  private here(files: string[]): string[] {
+    return [...new Set(files)].filter((file) => isFile(file) && !outside(this.base, file) && !excluded(toRelative(this.base, file), this.exclude));
   }
 
   /** Compose reads them whether or not anything is filled in from them. */
-  need(folders: string[]): void {
-    for (const file of this.beside(folders)) if (!this.read(file)) this.missed.add(file);
+  need(files: string[]): void {
+    for (const file of this.here(files)) if (!this.read(file)) this.missed.add(file);
   }
 
-  /** What the .env of a Compose project says, the first folder that knows a name first. */
-  project(folders: string[]): Project {
-    const files = this.beside(folders);
+  /** What the env files of a Compose project say, the first one that knows a name first. */
+  project(envFiles: string[]): Project {
+    const files = this.here(envFiles);
     return (name) => {
       for (const file of files) {
         if (!this.named.has(file)) this.named.set(file, new Map(this.read(file)?.set.map((x) => [x.name, x])));
