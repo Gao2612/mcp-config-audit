@@ -5,7 +5,7 @@ import { auditFiles, checks, described, inTime, mcp } from "./helpers.js";
 test("listen addresses in every spelling", () => {
   for (const args of [["--host", "0.0.0.0"], ["--host=0.0.0.0"], ["--bind", "[::]:8080"], ["--address", ":8080"], ["-h", "0.0.0.0"], ["--listen", "*"], ["--mcp-host", "::"]])
     assert.deepEqual(checks(auditFiles(mcp({ command: "x", args }))), ["bind-all:high", "no-auth-exposed:high"], args.join(" "));
-  for (const args of [["--host", "127.0.0.1"], ["--host", "localhost"], ["--bind", "[::1]:8080"], ["--host", "app.localhost"], ["--host", "localhost."], ["--bind", "[::ffff:127.0.0.1]:8080"], ["--bind", "[0:0:0:0:0:0:0:1]:8080"], ["--host", "ws://127.0.0.1:8080"], ["--host", "wss://[::1]:8443"]]) assert.deepEqual(checks(auditFiles(mcp({ command: "x", args }))), ["no-auth-network:low"], args.join(" "));
+  for (const args of [["--host", "127.0.0.1"], ["--host", "localhost"], ["--bind", "[::1]:8080"], ["--host", "app.localhost"], ["--host", "localhost."], ["--bind", "[::ffff:127.0.0.1]:8080"], ["--bind", "[0:0:0:0:0:0:0:1]:8080"], ["--host", "ws://127.0.0.1:8080"], ["--host", "wss://[::1]:8443"], ["--host", "0:0:0:0:0:ffff:7f00:1"], ["--host", "2130706433"], ["--host", "0x7f.1"]]) assert.deepEqual(checks(auditFiles(mcp({ command: "x", args }))), ["no-auth-network:low"], args.join(" "));
   // stdio wins: the host setting is not used.
   assert.deepEqual(checks(auditFiles(mcp({ command: "x", args: ["--transport", "stdio", "--host", "0.0.0.0"] }))), []);
   assert.deepEqual(checks(auditFiles(mcp({ command: "sh", args: ["-c", "MCP_HOST=0.0.0.0 exec acme-mcp"] }))), ["bind-all:high", "no-auth-exposed:high"]);
@@ -276,4 +276,8 @@ test("the newer token formats are found and masked, and placeholders for them ar
   }
   // A commit, a file name and a package that only look alike.
   for (const args of [["--commit", hex.slice(0, 40)], ["libsbp_notes"], ["--model", "r8_small"], ["lin_api_client"]]) assert.deepEqual(checks(auditFiles(mcp({ command: "acme-mcp", args }))), [], args.join(" "));
+});
+
+test("an address of one machine is not every address, however it is written", () => {
+  for (const host of ["10.0.0.5", "::ffff:10.0.0.5", "0:0:0:0:0:ffff:a00:5", "2001:db8::", "167772165", "1.2.3.4.5", "12:30:00"]) assert.ok(!checks(auditFiles(mcp({ command: "x", args: ["--host", host] }))).some((c) => c.startsWith("bind-all")), host);
 });
