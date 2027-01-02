@@ -115,6 +115,17 @@ const LOCAL_IPC = /^(?:(?:unix|ipc|npipe):(?:\/\/)?\S+|\\\\[.?]\\pipe\\\S+|@[\w.
 
 export type AddressScope = "any" | "loopback" | "local" | "other";
 
+/** `0:0:0:0:0:ffff:0:0`, `0x7f.1` and `2130706433` as everyone writes them. Undefined for what is no address. */
+function plainAddress(v: string): string | undefined {
+  const m = v.length > 100 ? null : /^(?:[a-z][a-z\d]{1,9}:\/\/)?(?:\[([\da-f:.]+)(?:%\w+)?\]|([\da-f]*:[\da-f]*:[\da-f:.]*)(?:%\w+)?|((?:0x[\da-f]+|\d+)(?:\.(?:0x[\da-f]+|\d+)){0,3}))(?::\d+)?(?:\/.*)?$/i.exec(v);
+  if (!m) return undefined;
+  try {
+    return new URL(`http://${m[3] ?? `[${m[1] ?? m[2]}]`}/`).hostname;
+  } catch {
+    return undefined;
+  }
+}
+
 export function addressScope(value: string): AddressScope {
   const v = value.trim();
   if (LOCAL_IPC.test(v)) return "local";
@@ -122,7 +133,10 @@ export function addressScope(value: string): AddressScope {
   if (ANY_ADDRESS.test(v)) return "any";
   // Go style: `:8080` listens on every interface.
   if (/^:\d{2,5}$/.test(v)) return "any";
-  return "other";
+  const plain = plainAddress(v);
+  if (plain === undefined) return "other";
+  if (/^(?:0\.0\.0\.0|\[::(?:ffff:0:0)?\])$/.test(plain)) return "any";
+  return /^(?:127\.|\[::(?:1|ffff:7f[\da-f]{2}:[\da-f]{1,4})\]$)/.test(plain) ? "loopback" : "other";
 }
 
 /** `DB_HOST` is where a server connects to, not where it listens. */
@@ -154,7 +168,7 @@ export function listenSettings(settings: Setting[]): { setting: Setting; scope: 
     const vendor = /^mcp_(.+)$/.exec(s.key)?.[1] ?? s.key;
     const isListen = LISTEN_KEY.test(s.key) || LISTEN_KEY.test(vendor) || (/^h$/.test(s.key) && /[.:]/.test(s.value));
     // A project prefix (`ACME_MCP_HOST`) is fine as long as the value is one only a listener uses.
-    const own = /_(?:host|hostname)$/.test(s.key) && /^(?:0\.0\.0\.0|\[?::\]?)$/.test(s.value.trim()) && !CLIENT_HOST.test(s.key);
+    const own = /_(?:host|hostname)$/.test(s.key) && /^\[?[\da-f]*(?:[.:][\da-f]*){2,8}\]?$/i.test(s.value.trim()) && addressScope(s.value) === "any" && !CLIENT_HOST.test(s.key);
     const prefixed = own || /(?:^|_)mcp_(?:server_)?(?:host|bind|listen)(?:_\w+)?$|_(?:bind|listen)(?:_(?:host|addr|address|ip))?$/.test(s.key);
     if (!isListen && !prefixed) continue;
     const scope = addressScope(s.value);

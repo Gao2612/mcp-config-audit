@@ -1,5 +1,4 @@
-import { splitCommand, unwrapShell } from "./container.js";
-import { splitChain } from "./extract.js";
+import { innerCommand, pastStarter, splitChain, splitCommand } from "./unwrap.js";
 import type { Arg } from "./types.js";
 
 /** Options that are followed by a value. */
@@ -13,15 +12,21 @@ const IN_FRONT = /^(?:(?:.*\/)?env|cross-env|exec|sudo|nohup|time|then|do|else|!
 /** The package or image that a start command fetches without naming one exact version of it. */
 export function unpinnedPackage(launch: Arg[], depth = 0): Arg | undefined {
   let at = 0;
-  while (at < launch.length && IN_FRONT.test(launch[at].value)) at++;
+  while (at < launch.length) {
+    const next = pastStarter(launch, at);
+    if (next > at) at = next;
+    else if (IN_FRONT.test(launch[at].value)) at++;
+    else break;
+  }
   const words = launch.slice(at);
   const values = words.map((a) => a.value);
   // `npx -y server` in one word, as after `cmd /c`.
-  const inner = values.length === 1 && /\s/.test(values[0]) ? splitCommand(values[0]) : unwrapShell(values);
-  if (inner !== values && depth < 5) {
+  const shell = innerCommand(values);
+  const inner = values.length === 1 && /\s/.test(values[0]) ? splitCommand(values[0]) : shell?.at === 0 ? shell.words : undefined;
+  if (inner && depth < 5) {
     const loc = words[words.length - 1].loc;
-    for (const part of splitChain(inner)) {
-      const found = unpinnedPackage(part.map((value) => ({ value, loc })), depth + 1);
+    for (const part of splitChain(inner.map((value) => ({ value, loc })))) {
+      const found = unpinnedPackage(part, depth + 1);
       if (found) return found;
     }
     return undefined;

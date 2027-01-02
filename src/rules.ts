@@ -1,6 +1,6 @@
 import type { CheckId } from "./checks.js";
 import { blankSignIn, bridged, changesData, DELETE_VERB, describedChange, describe, exposure, inboundAuth, authSwitch, ownWords, leadingVerb, listens, LOOKUP_VERB, openPublishes, outboundCredentials, runsFreeText, toolWords } from "./facts.js";
-import { unwrapShell } from "./container.js";
+import { encodedCommand } from "./unwrap.js";
 import { unpinnedPackage } from "./packages.js";
 import { isPublicPassword, isPublicUrl } from "./demo.js";
 import { inspectText } from "./modelText.js";
@@ -518,9 +518,9 @@ function startCommand(s: ServerDecl, add: Add): void {
   const fetched = s.kind === "bundle-manifest" ? unpinnedPackage(s.launch) : undefined;
   if (fetched) add("launch-unpinned", "medium", "high", fetched.loc, redact(fetched.value.slice(0, 200)));
   const words = s.launch.map((a) => a.value);
-  const encoded = /(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i.test(words[0] ?? "") && words.some((w) => /^[-/]e(?:nc?|nco\w*|c)?$/i.test(w));
+  const encoded = encodedCommand(words);
   // What is hidden in `-EncodedCommand` is read as well.
-  const full = encoded ? `${words.join(" ")} ; ${unwrapShell(words).join(" ")}` : words.join(" ");
+  const full = encoded !== undefined ? `${words.join(" ")} ; ${encoded}` : words.join(" ");
   if (full.length > MAX_LINE) add("launch-extra", "medium", "medium", s.launch[0]?.loc ?? s.loc, `a start command of ${full.length} characters; only the first ${MAX_LINE} were checked`);
   // Long inline scripts are looked at in parts that overlap.
   const parts: string[] = [];
@@ -532,7 +532,7 @@ function startCommand(s: ServerDecl, add: Add): void {
     seen.add(kind);
     add(check, severity, confidence, loc, evidence);
   });
-  if (encoded && seen.size === 0) add("launch-extra", "medium", "high", s.launch[0].loc, `the command is encoded: ${redact(unwrapShell(words).join(" ").slice(0, 200))}`);
+  if (encoded !== undefined && seen.size === 0) add("launch-extra", "medium", "high", s.launch[0].loc, `the command is encoded: ${redact(encoded.slice(0, 200))}`);
   for (const x of s.settings) {
     if (x.value === undefined) continue;
     const preload =

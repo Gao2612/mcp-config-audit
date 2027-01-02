@@ -1,38 +1,8 @@
 import { append } from "./append.js";
 import { credentialsInText } from "./credentials.js";
+import { innerCommand, splitCommand } from "./unwrap.js";
 import { applyShellDefaults, makeSetting } from "./settings.js";
 import type { Arg, Loc, Mount, Publish, Setting } from "./types.js";
-
-/** Splits a command line the way a shell would, without expanding anything. */
-export function splitCommand(line: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let quote = "";
-  let has = false;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (quote) {
-      if (c === quote) quote = "";
-      else if (c === "\\" && quote === '"' && i + 1 < line.length) cur += line[++i];
-      else cur += c;
-    } else if (c === '"' || c === "'") {
-      quote = c;
-      has = true;
-    } else if (c === "\\" && i + 1 < line.length && /["'\\ ]/.test(line[i + 1])) {
-      cur += line[++i];
-      has = true;
-    } else if (/\s/.test(c)) {
-      if (has || cur) out.push(cur);
-      cur = "";
-      has = false;
-    } else {
-      cur += c;
-      has = true;
-    }
-  }
-  if (has || cur) out.push(cur);
-  return out;
-}
 
 /** Docker's options that take a value; everything else is a bare flag. */
 const VALUE_OPTIONS = new Set(
@@ -47,6 +17,7 @@ export interface ContainerRun {
   isolationOff: Arg[];
   hostNetwork: Loc | undefined;
   envFiles: Arg[];
+  entrypoint: Arg | undefined;
   image: string | undefined;
   /** What the container runs, after the image name. */
   rest: Arg[];
@@ -63,6 +34,7 @@ export function readContainerRun(args: Arg[]): ContainerRun | undefined {
     isolationOff: [],
     hostNetwork: undefined,
     envFiles: [],
+    entrypoint: undefined,
     image: undefined,
     rest: []
   };
@@ -105,6 +77,9 @@ function readOption(run: ContainerRun, name: string, value: string, loc: Loc): v
       if (eq > 0) run.settings.push(makeSetting(value.slice(0, eq), value.slice(eq + 1), "env", loc));
       break;
     }
+    case "--entrypoint":
+      run.entrypoint = { value, loc };
+      break;
     case "--env-file":
       run.envFiles.push({ value, loc });
       break;
@@ -228,35 +203,16 @@ export function readDockerfile(text: string, locAt: (offset: number, path: strin
 }
 
 function commandWords(body: string): string[] {
+  let words: string[] | undefined;
   if (body.startsWith("[")) {
     try {
       const parsed: unknown = JSON.parse(body);
-      if (Array.isArray(parsed)) return unwrapShell(parsed.map(String));
+      if (Array.isArray(parsed)) words = parsed.map(String);
     } catch {
       // Docker falls back to the shell form too.
     }
   }
-  return unwrapShell(splitCommand(body));
-}
-
-/** Puts spaces around `&&`, `||`, `;` and `|` outside quotes, so `a&&b` is two commands. */
-function spaceOperators(line: string): string {
-  return line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'|&&|\|\||[;|\n]/g, (m) => (m === "\n" ? " ; " : /^[&|;]/.test(m) ? ` ${m} ` : m));
-}
-
-/** `sh -c "server --host 0.0.0.0"` hides the real command in one word. */
-export function unwrapShell(words: string[]): string[] {
-  if (/(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i.test(words[0] ?? "")) {
-    const at = words.findIndex((w) => /^[-/]c(?:ommand)?$/i.test(w));
-    const encoded = words.findIndex((w) => /^[-/]e(?:nc?|nco\w*|c)?$/i.test(w));
-    if (at > 0 && words.length > at + 1) return splitCommand(words.slice(at + 1).join(" "));
-    if (encoded > 0 && words[encoded + 1]) return splitCommand(Buffer.from(words[encoded + 1], "base64").toString("utf16le"));
-  }
-  if (/(?:^|[\\/])(?:ba|z|da|a|k|fi)?sh$/.test(words[0] ?? "")) {
-    // `bash -e -o pipefail -c "…"`
-    let at = 1;
-    while (at < words.length && /^[-+]/.test(words[at]) && !/^-\w*c$/.test(words[at])) at += /^[-+]\w*[oO]$/.test(words[at]) ? 2 : 1;
-    if (/^-\w*c$/.test(words[at] ?? "") && words[at + 1] !== undefined) return splitCommand(spaceOperators(words[at + 1]));
-  }
-  return words;
+  words ??= splitCommand(body);
+  const inner = innerCommand(words);
+  return inner?.at === 0 ? inner.words : words;
 }
