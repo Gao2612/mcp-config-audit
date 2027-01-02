@@ -200,6 +200,35 @@ export function encodedCommand(words: string[]): string | undefined {
   return at === undefined ? undefined : decoded(words[at]);
 }
 
+/** Programs that are given whole command lines: behind which option, or as any word. */
+const TAKES_LINES = new Map<string, RegExp | undefined>([
+  ["supergateway", /^--stdio$/],
+  ["nodemon", /^(?:-x|--exec)$/],
+  ["concurrently", undefined],
+  ["conc", undefined],
+  ["start-server-and-test", undefined]
+]);
+
+/** `supergateway --stdio "npx server /"`, `concurrently "server --port 1" "tsc -w"`: the words that are command lines. */
+export function heldLines(words: Arg[]): { lines: Arg[]; gateway: boolean } {
+  const at = words.findIndex((w) => w.value.length < 200 && TAKES_LINES.has(heldName(w.value)));
+  if (at < 0) return { lines: [], gateway: false };
+  const option = TAKES_LINES.get(heldName(words[at].value));
+  const out: Arg[] = [];
+  for (let i = at + 1; i < words.length; i++) {
+    const { value, loc } = words[i];
+    const eq = option && value.startsWith("--") ? value.indexOf("=") : -1;
+    if (eq > 0 && option?.test(value.slice(0, eq))) out.push({ value: value.slice(eq + 1), loc });
+    else if (option ? option.test(words[i - 1].value) : !value.startsWith("-") && /\s/.test(value)) out.push(words[i]);
+  }
+  return { lines: out, gateway: heldName(words[at].value) === "supergateway" };
+}
+
+/** `supergateway@3.4.0` */
+export function heldName(word: string): string {
+  return programName(word).replace(/(.)@[^@]*$/, "$1");
+}
+
 /** Programs that start the one behind them: how many words they take for themselves, and the options that have a value. */
 const STARTERS = new Map<string, [number, RegExp]>([
   ["exec", [0, /^-a$/]],

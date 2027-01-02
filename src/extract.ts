@@ -2,8 +2,8 @@ import { isUnconfined, readContainerRun, readDockerfile, readPort, readVolume } 
 import { credentialsBelow } from "./credentials.js";
 import { openDoors } from "./facts.js";
 import { isSecretName } from "./secrets.js";
-import { applyShellDefaults, makeSetting, normalizeKey, replaced, settingsFromArgs } from "./settings.js";
-import { cmdLine, innerCommand, pastCmd, pastStarter, programName, shellWords, splitChain, splitCommand, substitutions } from "./unwrap.js";
+import { applyShellDefaults, listenSettings, makeSetting, normalizeKey, replaced, settingsFromArgs, stdioTransport } from "./settings.js";
+import { cmdLine, heldLines, innerCommand, pastCmd, pastStarter, programName, shellWords, splitChain, splitCommand, substitutions } from "./unwrap.js";
 import { append } from "./append.js";
 import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, type TProp } from "./tree.js";
 import type { Arg, Loc, ModelText, Publish, ServerDecl, ServerKind, Setting, ToolDecl, ToolParam } from "./types.js";
@@ -337,12 +337,50 @@ export function applyCommand(s: ServerDecl, words: Arg[], depth = 0): void {
   // `notes-mcp --shell bash -c "a b" --host 0.0.0.0`: what is around the shell may be for the program in front.
   const own = inner?.at === 0 ? [] : rest;
   append(s.args, own.slice(1));
-  append(s.settings, settingsFromArgs(own[0]?.value.startsWith("-") ? own : own.slice(1)));
+  const held = inner ? undefined : heldLines(rest);
+  const lines = new Set(held?.lines.map((w) => w.value));
+  append(s.settings, settingsFromArgs(own[0]?.value.startsWith("-") ? own : own.slice(1)).map((x) => (/^(?:--stdio|-x|--exec)$/.test(x.name) && lines.has(x.value ?? "") ? { ...x, value: "" } : x)));
   if (inner) line(inner.words, rest[inner.line], inner.also);
+  if (!held || held.lines.length === 0) return;
+  const parts = held.lines.flatMap(({ value, loc }) => splitChain(shellWords(value).map((v) => ({ value: v, loc }))));
+  if (held.gateway) applyBehind(s, parts, held.lines[0].loc, depth + 1);
+  else applyChain(s, parts, depth + 1);
 }
 
+/** `a --stdio & b --host 0.0.0.0` starts two programs. That one of them keeps to stdio says nothing about the other. */
 export function applyChain(s: ServerDecl, parts: Arg[][], depth = 0): void {
-  for (const part of parts) applyCommand(s, part, depth);
+  const before = s.settings.length;
+  const quiet = new Set<Setting>();
+  let open = false;
+  for (const part of parts) {
+    const from = s.settings.length;
+    applyCommand(s, part, depth);
+    if (parts.length < 2) return;
+    const own = s.settings.slice(from);
+    if (stdioTransport(own)) own.forEach((x) => quiet.add(x));
+    else open ||= listenSettings(own).some((l) => l.scope === "any");
+  }
+  if (!open || quiet.size === 0) return;
+  const kept = s.settings.slice(before).filter((x) => !quiet.has(x) || !(stdioTransport([x]) || listenSettings([x]).length > 0));
+  s.settings.length = before;
+  append(s.settings, kept);
+}
+
+/** A server that only its gateway talks to. What it is told is still written there, and it can still do what it can do. */
+function applyBehind(s: ServerDecl, parts: Arg[][], loc: Loc, depth: number): void {
+  const own = newServer(s.name, s.kind, loc);
+  own.launch = s.launch;
+  applyChain(own, parts, depth);
+  const inner = own.container ? "container" : "program";
+  append(s.settings, own.settings.map((x) => ({ ...x, inner: x.inner ?? inner })));
+  if (!own.container) append(s.args, own.args.map((x) => ({ ...x, inner: "program" as const })));
+  append(s.mounts, own.mounts);
+  append(s.publishes, own.publishes);
+  append(s.isolationOff, own.isolationOff);
+  append(s.envFiles, own.envFiles);
+  s.hostNetwork ??= own.hostNetwork;
+  s.elevated ??= own.elevated;
+  s.unreadPart ??= own.unreadPart;
 }
 
 /** The lines that were read already, by start command. One in quotes in a shell in a shell is met on every level. */

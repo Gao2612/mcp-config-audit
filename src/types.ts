@@ -33,11 +33,14 @@ export interface Setting {
   loc: Loc;
   /** From an env file that Git leaves out, which is where a credential belongs. */
   local?: boolean;
+  /** Told to a server that a gateway starts and talks to over stdio, in a container or not. It says nothing about who can reach the gateway. */
+  inner?: "program" | "container";
 }
 
 export interface Arg {
   value: string;
   loc: Loc;
+  inner?: "program";
 }
 
 export interface Endpoint {

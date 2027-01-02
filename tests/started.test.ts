@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { auditFiles, checks, mcp } from "./helpers.js";
+import { auditFiles, checks, inTime, mcp } from "./helpers.js";
 
 const LINE = "npx -y notes-mcp@1.2.3 --transport http --host 0.0.0.0";
 const OPEN = ["bind-all:high", "no-auth-exposed:high"];
@@ -45,4 +45,49 @@ test("text in single quotes, and what only fills in a value, is no server", () =
   ]) assert.deepEqual(found("sh", "-c", line), [], line);
   // No shell reads this one.
   assert.deepEqual(found("node", "server.js", "--note", `$(${LINE})`), []);
+});
+
+test("programs that are given whole command lines start what is in them", () => {
+  for (const words of [
+    ["npx", "concurrently", LINE, "tsc -w"], ["npx", "-y", "concurrently@9.1.0", "--kill-others", "tsc -w", LINE], ["conc", "-n", "a,b", "tsc -w", LINE],
+    ["npx", "nodemon", "--watch", "src", "--exec", LINE], ["nodemon", "-x", LINE], ["nodemon", `--exec=${LINE}`], ["sh", "-c", `npx concurrently "tsc -w" "${LINE}"`]
+  ]) assert.deepEqual(found(...words), OPEN, words.join(" "));
+  assert.deepEqual(found("npx", "concurrently", "tsc -w", "npx -y @modelcontextprotocol/server-filesystem@2026.1.1 /"), ["fs-root:high"]);
+  const key = run("npx", "nodemon", "--exec", `notes-mcp --api-key ${KEY}`);
+  assert.deepEqual(checks(key), ["secret-literal:high"]);
+  assert.ok(!JSON.stringify(key).includes(KEY));
+  for (const words of [
+    ["npx", "concurrently", "tsc -w", "npx -y notes-mcp@1.2.3 --transport http --host 127.0.0.1 --token x"], ["npx", "nodemon", "--exec", "node server.js"],
+    // Text for a program that runs nothing.
+    ["node", "server.js", "--exec", LINE], ["node", "server.js", "--note", LINE]
+  ]) assert.deepEqual(found(...words).filter((c) => !c.endsWith(":low")), [], words.join(" "));
+});
+
+test("one program that keeps to stdio hides nothing of the one beside it", () => {
+  for (const line of ["a-mcp --stdio & b-mcp --host 0.0.0.0", "b-mcp --host 0.0.0.0 & a-mcp --transport stdio", `npx concurrently "a-mcp --stdio" "b-mcp --host 0.0.0.0"`]) assert.deepEqual(found("sh", "-c", line), OPEN, line);
+  for (const line of ["a-mcp --stdio --host 0.0.0.0", "cd /srv && a-mcp --stdio --host 0.0.0.0", "a-mcp --stdio & b-mcp --host 127.0.0.1"]) assert.deepEqual(found("sh", "-c", line).filter((c) => !c.endsWith(":low")), [], line);
+});
+
+test("supergateway opens a stdio server to everyone unless it is told not to", () => {
+  const gateway = (...args: string[]): string[] => found("npx", "-y", "supergateway@3.4.0", ...args);
+  const server = "npx -y notes-mcp@1.2.3";
+  for (const args of [["--stdio", server], [`--stdio=${server}`], ["--stdio", "notes-mcp", "--port", "9000"], ["--stdio", server, "--outputTransport", "streamableHttp"], ["--stdio", server, "--host", "0.0.0.0"]]) assert.deepEqual(gateway(...args), OPEN, args.join(" "));
+  // What the server inside is told says nothing about the gateway.
+  for (const inner of ["--stdio", "--transport stdio", "--host 127.0.0.1", "--api-key x"]) assert.deepEqual(gateway("--stdio", `${server} ${inner}`), OPEN, inner);
+  for (const args of [["--host", "127.0.0.1"], ["--host", "localhost"], ["--outputTransport", "stdio"]]) assert.deepEqual(gateway("--stdio", server, ...args).filter((c) => !c.endsWith(":low")), [], args.join(" "));
+  // An address that only the server inside is told is not where others get in.
+  assert.deepEqual(gateway("--stdio", `${server} --host 0.0.0.0`, "--host", "127.0.0.1").filter((c) => !c.endsWith(":low")), []);
+  for (const args of [["--apiKey", "${KEY}"], ["--apiKeyFile", "/run/secrets/key"], ["--jwtIssuer", "https://login.example.com"]]) assert.ok(!gateway("--stdio", server, ...args).some((c) => c.startsWith("no-auth")), args.join(" "));
+  // What the server inside can do is open to whoever reaches the gateway.
+  assert.deepEqual(gateway("--host", "127.0.0.1", "--stdio", "npx -y @modelcontextprotocol/server-filesystem@2026.1.1 /").filter((c) => !c.endsWith(":low")), ["fs-root:high"]);
+  assert.deepEqual(gateway("--host", "127.0.0.1", "--stdio", `notes-mcp --token ${KEY}`).filter((c) => !c.endsWith(":low")), ["secret-literal:high"]);
+  // Towards a remote server it is a client.
+  for (const args of [["--sse", "https://mcp.example.com/sse"], ["--streamableHttp", "https://mcp.example.com/mcp"]]) assert.deepEqual(gateway(...args), [], args.join(" "));
+});
+
+test("very many lines inside one command are read in time", () => {
+  for (const line of ["a --stdio & b --host 0.0.0.0 & ".repeat(20_000), "$(".repeat(50_000), "`".repeat(50_001), "echo $(a) ".repeat(20_000), `echo ${"$(x ".repeat(2_000)}${")".repeat(2_000)}`, "'".repeat(50_001), `${"\"$(a)\" ".repeat(20_000)}`, "eval ".repeat(50_000)])
+    inTime(20_000, () => run("sh", "-c", line));
+  inTime(20_000, () => run("npx", "concurrently", ...Array.from({ length: 20_000 }, (_, i) => `a ${i}`)));
+  inTime(20_000, () => run("npx", "supergateway", ...Array.from({ length: 20_000 }, () => ["--stdio", "a b"]).flat()));
 });
