@@ -3,7 +3,7 @@ import { credentialsBelow } from "./credentials.js";
 import { openDoors } from "./facts.js";
 import { isSecretName } from "./secrets.js";
 import { applyShellDefaults, makeSetting, normalizeKey, replaced, settingsFromArgs } from "./settings.js";
-import { cmdLine, innerCommand, pastCmd, pastStarter, programName, shellWords, splitChain, splitCommand } from "./unwrap.js";
+import { cmdLine, innerCommand, pastCmd, pastStarter, programName, shellWords, splitChain, splitCommand, substitutions } from "./unwrap.js";
 import { append } from "./append.js";
 import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, type TProp } from "./tree.js";
 import type { Arg, Loc, ModelText, Publish, ServerDecl, ServerKind, Setting, ToolDecl, ToolParam } from "./types.js";
@@ -270,8 +270,9 @@ export function applyCommand(s: ServerDecl, words: Arg[], depth = 0): void {
     append(s.settings, settingsFromArgs(all));
     return;
   }
-  const line = (inner: string[], { loc }: Arg): void => {
-    for (const part of splitChain(inner.map((value) => ({ value, loc })))) applyCommand(s, part, depth + 1);
+  const line = (inner: string[], { loc }: Arg, also: string[] = []): void => {
+    applyChain(s, splitChain(inner.map((value) => ({ value, loc }))), depth + 1);
+    for (const text of also) applyAside(s, text, loc, depth + 1);
   };
   // `env NAME=value program`, `tini -- program`, `cmd /c program`, `sudo -u name program`
   let at = 0;
@@ -323,7 +324,7 @@ export function applyCommand(s: ServerDecl, words: Arg[], depth = 0): void {
       append(s.args, (run.image ? [{ value: run.image, loc: rest[0].loc }] : []), run.rest);
       const started = run.entrypoint ? [run.entrypoint, ...run.rest] : run.rest;
       const inner = innerCommand(started.map((a) => a.value));
-      if (inner) line(inner.words, started[inner.line]);
+      if (inner) line(inner.words, started[inner.line], inner.also);
       return;
     }
   }
@@ -337,7 +338,32 @@ export function applyCommand(s: ServerDecl, words: Arg[], depth = 0): void {
   const own = inner?.at === 0 ? [] : rest;
   append(s.args, own.slice(1));
   append(s.settings, settingsFromArgs(own[0]?.value.startsWith("-") ? own : own.slice(1)));
-  if (inner) line(inner.words, rest[inner.line]);
+  if (inner) line(inner.words, rest[inner.line], inner.also);
+}
+
+export function applyChain(s: ServerDecl, parts: Arg[][], depth = 0): void {
+  for (const part of parts) applyCommand(s, part, depth);
+}
+
+/** The lines that were read already, by start command. One in quotes in a shell in a shell is met on every level. */
+const metAside = new WeakMap<Arg[], Set<string>>();
+
+/** What `$( … )` runs is no server as a rule, so only what it is told counts, and not what it works on. */
+export function applyAside(s: ServerDecl, text: string, loc: Loc, depth = 0): void {
+  const met = metAside.get(s.launch) ?? new Set();
+  metAside.set(s.launch, met);
+  if (met.has(text)) return;
+  met.add(text);
+  const own = newServer(s.name, s.kind, loc);
+  own.launch = s.launch;
+  applyChain(own, splitChain(shellWords(text).map((value) => ({ value, loc }))), depth);
+  if (depth <= MAX_SHELLS) for (const inner of substitutions(text)) applyAside(own, inner, loc, depth + 1);
+  append(s.settings, own.settings);
+  append(s.mounts, own.mounts);
+  append(s.publishes, own.publishes);
+  append(s.isolationOff, own.isolationOff);
+  s.elevated ??= own.elevated;
+  s.unreadPart ??= own.unreadPart;
 }
 
 /** `UVICORN_ARGS="--host 0.0.0.0"` is a command line inside a variable, and `node --env-file=.env` reads more of them. */
@@ -782,7 +808,8 @@ export function extractDockerfile(doc: TextDoc): ServerDecl {
   setAside(s, "dockerfile", info.aside, info.aside);
   // `CMD cd /srv && exec server` starts two programs.
   s.launch = info.command;
-  for (const part of splitChain(info.command)) applyCommand(s, part);
+  applyChain(s, splitChain(info.command));
+  for (const { value, loc } of info.also) applyAside(s, value, loc);
   s.container = true;
   return s;
 }
@@ -798,6 +825,7 @@ export function extractScripts(doc: TextDoc, root: TNode): ServerDecl[] {
       if (words.length === 0) continue;
       const s = newServer(`npm run ${p.key}`, "package-script", loc);
       applyCommand(s, words);
+      for (const text of substitutions(part)) applyAside(s, text, loc);
       s.dev = /dev|test|inspect|debug|watch|e2e|example|local|preview|demo|bench/i.test(p.key);
       if (s.settings.length > 0 || s.container) out.push(s);
     }

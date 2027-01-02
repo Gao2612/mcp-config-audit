@@ -80,6 +80,50 @@ export function shellWords(line: string): string[] {
   return splitCommand(spaceOperators(line)).filter((w) => w !== ")");
 }
 
+/** What `$( … )`, backticks and `<( … )` run in a line that a shell reads, also inside double quotes. */
+export function substitutions(line: string): string[] {
+  const out: string[] = [];
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === "\\") i++;
+    else if (c === '"') quoted = !quoted;
+    else if (c === "'" && !quoted) {
+      const end = line.indexOf("'", i + 1);
+      if (end < 0) break;
+      i = end;
+    } else if (c === "`") {
+      let end = i + 1;
+      while (end < line.length && line[end] !== "`") end += line[end] === "\\" ? 2 : 1;
+      out.push(line.slice(i + 1, end).replace(/\\([`$\\])/g, "$1"));
+      i = end;
+    } else if (line[i + 1] === "(" && (c === "$" || (!quoted && (c === "<" || c === ">")))) {
+      const end = closing(line, i + 2);
+      out.push(line.slice(i + 2, end));
+      i = end;
+    }
+  }
+  return out;
+}
+
+/** Where the bracket closes that was opened before `from`, or the end. */
+function closing(line: string, from: number): number {
+  let open = 1;
+  let quoted = false;
+  for (let i = from; i < line.length; i++) {
+    const c = line[i];
+    if (c === "\\") i++;
+    else if (c === '"') quoted = !quoted;
+    else if (c === "'" && !quoted) {
+      const end = line.indexOf("'", i + 1);
+      if (end < 0) return line.length;
+      i = end;
+    } else if (c === "(") open++;
+    else if (c === ")" && --open === 0) return i;
+  }
+  return line.length;
+}
+
 /** A command line inside a command: which words of the command lead to it, and its own. */
 export interface Inner {
   /** Where it starts. What is in front of it belongs to another program. */
@@ -87,6 +131,12 @@ export interface Inner {
   /** The word that holds the line. */
   line: number;
   words: string[];
+  /** Lines that run while it does. */
+  also: string[];
+}
+
+function plain(at: number, line: number, words: string[], source: string[]): Inner {
+  return { at, line, words, also: source.flatMap(substitutions) };
 }
 
 /** `sh -c "server --host 0.0.0.0"` hides the real command in one word, also behind `tini --` or `docker run image`. */
@@ -99,23 +149,23 @@ export function innerCommand(words: string[]): Inner | undefined {
     if (POWERSHELL.test(name)) {
       if (windows) {
         const line = words.findIndex((w, i) => i > at && /^[-/]c(?:ommand)?$/i.test(w)) + 1;
-        if (line > 0 && line < words.length) return { at, line, words: splitCommand(words.slice(line).join(" ")) };
+        if (line > 0 && line < words.length) return plain(at, line, splitCommand(words.slice(line).join(" ")), words.slice(line));
         const code = encodedAt(words, at);
-        if (code !== undefined) return { at, line: code, words: splitCommand(decoded(words[code])) };
+        if (code !== undefined) return plain(at, code, splitCommand(decoded(words[code])), [decoded(words[code])]);
       }
       windows = false;
       // Without an option, Windows PowerShell takes the rest as a command.
-      if (/\s/.test(words[at + 1] ?? "")) return { at, line: at + 1, words: splitCommand(words.slice(at + 1).join(" ")) };
+      if (/\s/.test(words[at + 1] ?? "")) return plain(at, at + 1, splitCommand(words.slice(at + 1).join(" ")), words.slice(at + 1));
     } else if (SHELL.test(name)) {
       // `bash -e -o pipefail -c "…"`
       let i = at + 1;
       while (i < words.length && /^[-+]/.test(words[i]) && !/^-\w*c$/.test(words[i])) i += /^[-+]\w*[oO]$|^--(?:rcfile|init-file)$/.test(words[i]) ? 2 : 1;
       const line = words[i + 1] === "--" ? i + 2 : i + 1;
-      if (/^-\w*c$/.test(words[i] ?? "") && line < words.length) return { at, line, words: withParameters(shellWords(words[line]), words.slice(line + 1)) };
+      if (/^-\w*c$/.test(words[i] ?? "") && line < words.length) return plain(at, line, withParameters(shellWords(words[line]), words.slice(line + 1)), [words[line]]);
       at = Math.max(at, i - 1);
     } else if (TAKES_LINE.test(name) && other) {
       const line = words.findIndex((w, i) => i > at && /^(?:-\w*c|--c(?:all|ommand))$/.test(w) && /\s/.test(words[i + 1] ?? "")) + 1;
-      if (line > 0) return { at: line, line, words: shellWords(words[line]) };
+      if (line > 0) return plain(line, line, shellWords(words[line]), [words[line]]);
       other = false;
     }
   }

@@ -1,6 +1,6 @@
 import { append } from "./append.js";
 import { credentialsInText } from "./credentials.js";
-import { innerCommand, splitCommand } from "./unwrap.js";
+import { innerCommand, splitCommand, substitutions } from "./unwrap.js";
 import { applyShellDefaults, makeSetting } from "./settings.js";
 import type { Arg, Loc, Mount, Publish, Setting } from "./types.js";
 
@@ -155,13 +155,16 @@ export interface DockerfileInfo {
   aside: Setting[];
   /** The start command, one entry per word. */
   command: Arg[];
+  /** Lines that `$( … )` runs while it starts. */
+  also: Arg[];
   user: string | undefined;
 }
 
 export function readDockerfile(text: string, locAt: (offset: number, path: string) => Loc): DockerfileInfo {
-  const info: DockerfileInfo = { env: [], aside: [], command: [], user: undefined };
+  const info: DockerfileInfo = { env: [], aside: [], command: [], also: [], user: undefined };
   let entrypoint: Arg[] = [];
   let cmd: Arg[] = [];
+  const also = { entrypoint: [] as Arg[], cmd: [] as Arg[] };
   const re = /^[ \t]*([A-Za-z]+)[ \t]+((?:[^\n\\]|\\[^\n]|\\\r?\n)*)/gm;
   const src = text.replace(/^[ \t]*#[^\n]*/gm, (c) => " ".repeat(c.length));
   const named = (body: string, loc: Loc): Setting[] => {
@@ -177,8 +180,7 @@ export function readDockerfile(text: string, locAt: (offset: number, path: strin
       // Only the last stage ships. What is written above it can still be read.
       append(info.aside, info.env);
       info.env = [];
-      entrypoint = [];
-      cmd = [];
+      [entrypoint, also.entrypoint, cmd, also.cmd] = [[], [], [], []];
     } else if (word === "ENV") {
       append(info.env, named(body, loc));
     } else if (word === "ARG") {
@@ -186,12 +188,11 @@ export function readDockerfile(text: string, locAt: (offset: number, path: strin
     } else if (word === "LABEL") {
       append(info.aside, named(body, loc));
     } else if (word === "CMD" || word === "ENTRYPOINT") {
-      const args = commandWords(body).map((value) => ({ value, loc }));
-      if (word === "CMD") cmd = args;
-      else {
-        entrypoint = args;
-        cmd = [];
-      }
+      const read = commandWords(body);
+      const args = read.words.map((value) => ({ value, loc }));
+      const runs = read.also.map((value) => ({ value, loc }));
+      if (word === "CMD") [cmd, also.cmd] = [args, runs];
+      else [entrypoint, also.entrypoint, cmd, also.cmd] = [args, runs, [], []];
     } else {
       if (word === "USER") info.user = body;
       const from = m.index + m[0].length - m[2].length;
@@ -199,10 +200,11 @@ export function readDockerfile(text: string, locAt: (offset: number, path: strin
     }
   }
   info.command = [...entrypoint, ...cmd];
+  info.also = [...also.entrypoint, ...also.cmd];
   return info;
 }
 
-function commandWords(body: string): string[] {
+function commandWords(body: string): { words: string[]; also: string[] } {
   let words: string[] | undefined;
   if (body.startsWith("[")) {
     try {
@@ -212,7 +214,8 @@ function commandWords(body: string): string[] {
       // Docker falls back to the shell form too.
     }
   }
+  const also = words ? [] : substitutions(body);
   words ??= splitCommand(body);
   const inner = innerCommand(words);
-  return inner?.at === 0 ? inner.words : words;
+  return inner?.at === 0 ? { words: inner.words, also: [...also, ...inner.also] } : { words, also };
 }
