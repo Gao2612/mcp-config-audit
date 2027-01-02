@@ -700,6 +700,10 @@ export interface ComposeRef {
   file: string;
   /** The service taken from it, or the whole file when unset. */
   service?: string;
+  /** Where its own .env is, unless that is beside it. */
+  folder?: string | undefined;
+  /** Read in place of that .env, a later one before an earlier one. */
+  envFiles?: string[] | undefined;
 }
 
 function extended(p: TProp): ComposeRef | undefined {
@@ -708,17 +712,24 @@ function extended(p: TProp): ComposeRef | undefined {
   return service === undefined ? undefined : { file: str(get(node, "file")) ?? "", service };
 }
 
+/** One text or a list of them. */
+function texts(node: TNode | undefined): string[] {
+  return (node?.kind === "array" ? node.items : [node]).flatMap((n) => str(n) || []);
+}
+
 export function composeRefs(root: TNode, servers: ServerDecl[]): ComposeRef[] {
   const include = get(root, "include");
-  const files = (include?.kind === "array" ? include.items : include ? [include] : []).flatMap((x) => {
+  const files = (include?.kind === "array" ? include.items : include ? [include] : []).flatMap((x): ComposeRef[] => {
     const at = x.kind === "object" ? get(x, "path") : x;
-    return (at?.kind === "array" ? at.items : [at]).map(str);
+    const env = get(x, "env_file");
+    const more = { folder: str(get(x, "project_directory")), envFiles: env && texts(env) };
+    return texts(at).map((file) => ({ file, ...more }));
   });
   const names = new Set(servers.map((s) => s.name));
   const services = props(get(root, "services"));
   const byName = new Map(services.map((p) => [p.key, p]));
   const bases = services.filter((p) => names.has(p.key)).flatMap((p) => layers(byName, p)).map((x) => extended({ key: "", offset: 0, value: x }));
-  return [...files.flatMap((file) => (file ? [{ file }] : [])), ...bases.flatMap((x) => (x?.file ? [x] : []))];
+  return [...files, ...bases.flatMap((x) => (x?.file ? [x] : []))];
 }
 
 /** A service and the ones it extends in the same file, the base first. */
