@@ -1,8 +1,9 @@
-import { isUnconfined, readContainerRun, readDockerfile, readPort, readVolume, splitCommand, unwrapShell } from "./container.js";
+import { isUnconfined, readContainerRun, readDockerfile, readPort, readVolume } from "./container.js";
 import { credentialsBelow } from "./credentials.js";
 import { openDoors } from "./facts.js";
 import { isSecretName } from "./secrets.js";
 import { applyShellDefaults, makeSetting, normalizeKey, replaced, settingsFromArgs } from "./settings.js";
+import { cmdLine, innerCommand, pastCmd, pastStarter, programName, shellWords, splitChain, splitCommand } from "./unwrap.js";
 import { append } from "./append.js";
 import { bool, get, items, locAt, locOf, props, str, type TextDoc, type TNode, type TProp } from "./tree.js";
 import type { Arg, Loc, ModelText, Publish, ServerDecl, ServerKind, Setting, ToolDecl, ToolParam } from "./types.js";
@@ -254,21 +255,6 @@ function fromEntry(doc: TextDoc, name: string, loc: Loc, node: TNode): ServerDec
   return s;
 }
 
-const SHELL_STEP = /^(?:cd|echo|mkdir|sleep|set|source|\.|true|printf|test|wait|trap)$/;
-
-/** One command line can start several programs: `cd /srv && server --port 1`. */
-export function splitChain(words: string[]): string[][] {
-  const parts: string[][] = [[]];
-  for (const w of words) {
-    if (/^(?:&&|\|\||;|\||&)$/.test(w)) parts.push([]);
-    else if (w.length > 1 && w.endsWith(";")) {
-      parts[parts.length - 1].push(w.slice(0, -1));
-      parts.push([]);
-    } else parts[parts.length - 1].push(w);
-  }
-  return parts.map((p) => (p[0] === "export" ? p.slice(1) : p)).filter((p) => p.length > 0 && !SHELL_STEP.test(p[0]));
-}
-
 /** Nobody nests shells this deep, and each of them reads all that is in it again. */
 const MAX_SHELLS = 10;
 
@@ -276,24 +262,46 @@ const MAX_SHELLS = 10;
 export function applyCommand(s: ServerDecl, words: Arg[], depth = 0): void {
   if (depth > MAX_SHELLS) throw new Error(`a command inside a command, more than ${MAX_SHELLS} deep`);
   if (s.launch.length === 0) s.launch = words;
-  // `env NAME=value program`, `cross-env NAME=value program`, `cmd /c program`, `sudo -u name program`
+  const line = (inner: string[], { loc }: Arg): void => {
+    for (const part of splitChain(inner.map((value) => ({ value, loc })))) applyCommand(s, part, depth + 1);
+  };
+  // `env NAME=value program`, `tini -- program`, `cmd /c program`, `sudo -u name program`
   let at = 0;
   while (at < words.length) {
-    const w = words[at].value;
-    if (/^[A-Za-z_]\w*=/.test(w)) append(s.settings, settingsFromArgs([words[at++]]));
-    else if (/^(?:env|cross-env|exec)$/.test(w)) at++;
-    else if (/^cmd(?:\.exe)?$/i.test(w) && /^\/c$/i.test(words[at + 1]?.value ?? "")) at += 2;
-    else if (/^(?:sudo|doas)$/.test(w)) {
-      s.command ??= w;
-      s.elevated ??= words[at].loc;
-      at++;
-      while (at < words.length && words[at].value.startsWith("-")) at += /^-[ug]$/.test(words[at].value) ? 2 : 1;
-    } else break;
+    const { value, loc } = words[at];
+    if (/^[A-Za-z_]\w*=/.test(value)) {
+      append(s.settings, settingsFromArgs([words[at++]]));
+      continue;
+    }
+    const cmd = pastCmd(words, at);
+    if (cmd > at) {
+      at = cmd;
+      const inner = at === words.length - 1 ? cmdLine(words[at].value) : undefined;
+      if (inner) return line(inner, words[at]);
+      continue;
+    }
+    const next = pastStarter(words, at);
+    if (next === at) break;
+    const name = programName(value);
+    if (/^(?:sudo|doas)$/.test(name)) {
+      s.command ??= value;
+      s.elevated ??= loc;
+    } else if (name === "env") {
+      // `env -S "program --option"`
+      for (let i = at + 1; i < next; i++) {
+        const m = /^(?:-[iv0]*S|--split-string=?)(.*)$/s.exec(words[i].value);
+        const held = m?.[1] ? { ...words[i], value: m[1] } : m ? words[++i] : undefined;
+        if (held) return applyCommand(s, [...splitCommand(held.value).map((v) => ({ value: v, loc: held.loc })), ...words.slice(i + 1)], depth + 1);
+      }
+    }
+    // A server can have the name of one of them as well: `time --host 0.0.0.0`.
+    if (!/^(?:sudo|doas)$/.test(name)) append(s.settings, settingsFromArgs(words.slice(at + 1, next + 1)).filter((x) => x.origin === "env" || x.name.startsWith("--")));
+    at = next;
   }
   const rest = words.slice(at);
   if (rest.length === 0) return;
   s.command ??= rest[0].value;
-  const program = rest[0].value.replace(/^.*[\\/]/, "").replace(/\.(?:exe|cmd)$/i, "");
+  const program = programName(rest[0].value);
   if (/^(?:docker|podman|nerdctl)$/.test(program)) {
     const run = readContainerRun(rest.slice(1));
     if (run) {
@@ -305,17 +313,19 @@ export function applyCommand(s: ServerDecl, words: Arg[], depth = 0): void {
       s.hostNetwork ??= run.hostNetwork;
       append(s.envFiles, run.envFiles);
       append(s.args, (run.image ? [{ value: run.image, loc: rest[0].loc }] : []), run.rest);
+      const started = run.entrypoint ? [run.entrypoint, ...run.rest] : run.rest;
+      const inner = innerCommand(started.map((a) => a.value));
+      if (inner) line(inner.words, started[inner.line]);
       return;
     }
   }
-  const inner = unwrapShell(rest.map((a) => a.value));
-  if (inner.length !== rest.length || inner[0] !== rest[0].value) {
-    const loc = rest[2]?.loc ?? rest[0].loc;
-    for (const part of splitChain(inner)) applyCommand(s, part.map((value) => ({ value, loc })), depth + 1);
-    return;
-  }
-  append(s.args, rest.slice(1));
-  append(s.settings, settingsFromArgs(rest.slice(1)));
+  if (program === "eval") return line(shellWords(rest.slice(1).map((a) => a.value).join(" ")), rest[0]);
+  const inner = innerCommand(rest.map((a) => a.value));
+  // `notes-mcp --shell bash -c "a b" --host 0.0.0.0`: what is around the shell may be for the program in front.
+  const own = inner?.at === 0 ? [] : rest;
+  append(s.args, own.slice(1));
+  append(s.settings, settingsFromArgs(own[0]?.value.startsWith("-") ? own : own.slice(1)));
+  if (inner) line(inner.words, rest[inner.line]);
 }
 
 /** `UVICORN_ARGS="--host 0.0.0.0"` is a command line inside a variable, and `node --env-file=.env` reads more of them. */
@@ -758,7 +768,9 @@ export function extractDockerfile(doc: TextDoc): ServerDecl {
   const s = newServer("Dockerfile", "dockerfile", info.command[0]?.loc ?? locAt(doc, 0, ""));
   append(s.settings, info.env);
   setAside(s, "dockerfile", info.aside, info.aside);
-  applyCommand(s, info.command);
+  // `CMD cd /srv && exec server` starts two programs.
+  s.launch = info.command;
+  for (const part of splitChain(info.command)) applyCommand(s, part);
   s.container = true;
   return s;
 }
